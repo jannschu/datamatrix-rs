@@ -458,6 +458,52 @@ fn test_macro_str() {
 }
 
 #[test]
+fn test_macro_envelope_compresses_without_eci() {
+    use data::Segment;
+    // A complete macro envelope under the default interpretation (no ECI) is
+    // abbreviated to the Macro 05 codeword in the first position.
+    let envelope = b"[)>\x1E05\x1Dsome data\x1E\x04";
+    let code =
+        DataMatrix::encode_segments(&[Segment::Data(envelope)], SymbolList::default()).unwrap();
+    assert_eq!(code.data_codewords()[0], encodation::MACRO05);
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, envelope);
+}
+
+#[test]
+fn test_macro_str_ascii_compresses() {
+    // The envelope's control bytes (RS/GS/EOT) are part of the default
+    // interpretation, so a Latin-1 envelope needs no ECI and `encode_str`
+    // compresses it to the Macro 05 codeword.
+    let data = "[)>\x1E05\x1Dsome data\x1E\x04";
+    let map = DataMatrix::encode_str(data, SymbolList::default()).unwrap();
+    let codewords = map.data_codewords();
+    assert_eq!(codewords[0], encodation::MACRO05);
+    assert!(!codewords.contains(&encodation::ascii::ECI));
+    let out = data::decode_str(codewords).unwrap();
+    assert_eq!(data, out);
+}
+
+#[test]
+fn test_control_characters_str() {
+    for data in ["a\nb", "a\tb", "a\x1Db", "\0\x7F"] {
+        let map = DataMatrix::encode_str(data, SymbolList::default()).unwrap();
+        let codewords = map.data_codewords();
+        assert!(!codewords.contains(&encodation::ascii::ECI));
+        assert_eq!(data::decode_str(codewords).unwrap(), data);
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn str_round_trip(data in "[\\x00-\\xFF]{0,40}|\\PC{0,20}") {
+        let map = DataMatrix::encode_str(&data, SymbolList::default()).unwrap();
+        proptest::prop_assert_eq!(data::decode_str(map.data_codewords()).unwrap(), data);
+    }
+}
+
+#[test]
 fn test_too_much_data() {
     let mut rnd_data = test::random_data();
     let data = rnd_data(5000);

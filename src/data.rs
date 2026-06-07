@@ -185,7 +185,12 @@ pub fn utf8_to_latin1(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len());
     for ch in s.chars() {
         let latin1_ch = match ch {
-            ch @ ' '..='~' => ch as u8,
+            // 0x00–0x7F: US ISO/IEC 646 (G0 set + the C0 control set), the lower
+            // half of Data Matrix's default interpretation. The control codes
+            // matter e.g. for the macro envelope (RS/GS/EOT). 0x80–0x9F are left
+            // out on purpose: ISO 8859-1 only assigns graphic characters to
+            // 0xA0–0xFF, so those go through the ECI path instead.
+            ch @ '\u{0}'..='\u{7f}' => ch as u8,
             '\u{00a0}' => 160,
             '¡' => 161,
             '¢' => 162,
@@ -301,7 +306,8 @@ pub fn latin1_to_utf8(latin1: &[u8]) -> Option<String> {
 pub(crate) fn latin1_to_utf8_mut(latin1: &[u8], out: &mut String) -> Option<()> {
     for ch in latin1.iter().copied() {
         let utf_ch = match ch {
-            ch @ b' '..=b'~' => ch as char,
+            // includes the C0 control characters, see `utf8_to_latin1`
+            ch @ 0..=0x7F => ch as char,
             160 => '\u{00a0}',
             161 => '¡',
             162 => '¢',
