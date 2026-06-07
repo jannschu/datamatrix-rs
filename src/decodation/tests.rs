@@ -1,7 +1,7 @@
 /// Module contains test cases found by fuzzing using libfuzzer and afl.
 ///
 /// I now believe in magic. Holy. Shit. 10/10.
-use crate::data::{decode_data, encode_data};
+use crate::data::{Segment, decode_data, encode_data};
 use crate::{EncodationType, SymbolList, SymbolSize};
 
 use alloc::vec;
@@ -11,9 +11,8 @@ use pretty_assertions::assert_eq;
 
 fn forth_and_back(data: &[u8]) -> Option<SymbolSize> {
     let encoded = encode_data(
-        data,
+        &[Segment::Data(data)],
         &SymbolList::default(),
-        None,
         EncodationType::all(),
         false,
     );

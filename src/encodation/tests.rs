@@ -3,7 +3,7 @@ use alloc::{vec, vec::Vec};
 use flagset::FlagSet;
 
 use super::{DataEncodingError, EncodingContext, InputChar, encodation_type::EncodationType};
-use crate::data::encode_data;
+use crate::data::{Segment, encode_data};
 use crate::symbol_size::SymbolList;
 
 #[cfg(test)]
@@ -99,9 +99,8 @@ fn enc(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 fn enc_mode(data: &[u8], enabled_modes: impl Into<FlagSet<EncodationType>>) -> Vec<u8> {
     encode_data(
-        data,
+        &[Segment::Data(data)],
         &SymbolList::default(),
-        None,
         enabled_modes.into(),
         false,
     )
@@ -210,9 +209,8 @@ fn test_c40_special_cases2() {
 fn test_text_encoding_1() {
     // 239 shifts to Text encodation, 254 unlatches
     let words = encode_data(
-        b"aimaimaim",
+        &[Segment::Data(b"aimaimaim")],
         &SymbolList::default(),
-        None,
         EncodationType::all(),
         false,
     )
@@ -628,9 +626,8 @@ fn test_only_edifact() {
 #[test]
 fn test_only_edifact_impossible() {
     let code = encode_data(
-        b"aaa",
+        &[Segment::Data(b"aaa")],
         &SymbolList::default(),
-        None,
         EncodationType::Edifact,
         false,
     );

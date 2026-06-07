@@ -552,13 +552,8 @@ fn test_base256() {
 
 #[test]
 fn test_read_eci() {
-    use crate::encodation::GenericDataEncoder;
-
     fn enc_dec(eci: u32) -> u32 {
-        let symbols = crate::SymbolList::default();
-        let mut encoder = GenericDataEncoder::with_size(&[], &symbols, EncodationType::all());
-        encoder.write_eci(eci);
-        let (cw, _) = encoder.codewords().unwrap();
+        let cw = ascii::eci_codewords(eci);
         read_eci(Reader(&cw[1..], 0)).unwrap().1
     }
 

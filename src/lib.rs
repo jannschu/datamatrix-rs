@@ -337,7 +337,7 @@ impl DataMatrixBuilder {
     /// can automatically pick the smallest size which fits the data (see [SymbolList])
     /// but there is an upper limit.
     pub fn encode(self, data: &[u8]) -> Result<DataMatrix, DataEncodingError> {
-        self.encode_eci(data, None)
+        self.encode_segments(&[data::Segment::Data(data)])
     }
 
     /// Encodes a string as a Data Matrix (ECC200).
@@ -348,10 +348,13 @@ impl DataMatrixBuilder {
     pub fn encode_str(self, text: &str) -> Result<DataMatrix, DataEncodingError> {
         if let Some(data) = data::utf8_to_latin1(text) {
             // string is latin1
-            self.encode_eci(&data, None)
+            self.encode_segments(&[data::Segment::Data(&data)])
         } else {
             // encode with UTF8 ECI
-            self.encode_eci(text.as_bytes(), Some(decodation::ECI_UTF8))
+            self.encode_segments(&[
+                data::Segment::Eci(decodation::ECI_UTF8),
+                data::Segment::Data(text.as_bytes()),
+            ])
         }
     }
 
@@ -379,24 +382,6 @@ impl DataMatrixBuilder {
         let (codewords, size) = data::encode_input_internal(
             &input,
             &self.symbol_list,
-            None,
-            self.encodation_types,
-            self.use_macros,
-        )?;
-        Ok(DataMatrix::with_error_correction(codewords, size))
-    }
-
-    #[doc(hidden)]
-    pub fn encode_eci(
-        self,
-        data: &[u8],
-        eci: Option<u32>,
-    ) -> Result<DataMatrix, DataEncodingError> {
-        let input = self.with_leading_fnc1(data::bytes_to_input(data));
-        let (codewords, size) = data::encode_input_internal(
-            &input,
-            &self.symbol_list,
-            eci,
             self.encodation_types,
             self.use_macros,
         )?;
@@ -429,6 +414,22 @@ fn utf8_eci_test() {
 }
 
 #[test]
+fn test_leading_eci_without_ascii() {
+    let text = "grüße €";
+    for modes in [
+        EncodationType::Base256.into(),
+        EncodationType::Base256 | EncodationType::Edifact,
+        EncodationType::C40 | EncodationType::Text,
+    ] {
+        let code = DataMatrixBuilder::new()
+            .with_encodation_types(modes)
+            .encode_str(text)
+            .unwrap();
+        assert_eq!(data::decode_str(code.data_codewords()).unwrap(), text);
+    }
+}
+
+#[test]
 fn test_tile_placement_forth_and_back() {
     let mut rnd_data = test::random_data();
     for size in SymbolList::all() {
@@ -443,25 +444,15 @@ fn test_tile_placement_forth_and_back() {
 
 #[test]
 fn test_macro_str() {
+    // A macro envelope whose content is non-Latin-1 needs a UTF-8 ECI. Since an
+    // ECI changes the interpretation of the (default-interpretation) macro header
+    // bytes, the encoder conservatively does NOT macro-compress this: it emits
+    // the ECI and the literal envelope. It must still round-trip.
     let data = "[)>\x1E05\x1D🤘\x1E\x04";
     let map = DataMatrix::encode_str(data, SymbolList::default()).unwrap();
     let codewords = map.data_codewords();
-    assert_eq!(
-        codewords,
-        &[
-            encodation::MACRO05,
-            encodation::ascii::ECI,
-            decodation::ECI_UTF8 as u8 + 1,
-            // Base256 encoding of the four byte utf8 character plus padding
-            231,
-            240,
-            114,
-            183,
-            81,
-            219,
-            129,
-        ]
-    );
+    assert!(!codewords.contains(&encodation::MACRO05));
+    assert!(codewords.contains(&encodation::ascii::ECI));
     let out = data::decode_str(codewords).unwrap();
     assert_eq!(data, out);
 }

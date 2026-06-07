@@ -22,7 +22,7 @@ use proptest::prelude::*;
 
 use super::{EncodationType, InputChar};
 use crate::data::{
-    decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
+    Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
     encode_input_unpadded_len,
 };
 use crate::encodation::planner::optimize_cost;
@@ -182,7 +182,7 @@ proptest! {
     fn more_modes_never_increase_size(data in data_strategy(), mask in any::<u8>()) {
         let symbols = SymbolList::default();
         let size = |modes| {
-            encode_data(&data, &symbols, None, modes, false)
+            encode_data(&[Segment::Data(&data)], &symbols, modes, false)
                 .ok()
                 .map(|(_, symbol)| symbol.num_data_codewords())
         };
@@ -201,7 +201,9 @@ proptest! {
     #[test]
     fn round_trip(data in data_strategy(), mask in any::<u8>()) {
         let modes = modes_from_mask(mask);
-        if let Ok((codewords, _)) = encode_data(&data, &SymbolList::default(), None, modes, false) {
+        if let Ok((codewords, _)) =
+            encode_data(&[Segment::Data(&data)], &SymbolList::default(), modes, false)
+        {
             let decoded = decode_data(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for data {:?}", decoded, data);
             prop_assert_eq!(decoded.unwrap(), data);
@@ -232,7 +234,7 @@ proptest! {
     fn round_trip_with_fnc1(input in input_with_fnc1_strategy(), mask in any::<u8>()) {
         let modes = modes_from_mask(mask);
         if let Ok((codewords, _)) =
-            encode_input_internal(&input, &SymbolList::default(), None, modes, false)
+            encode_input_internal(&input, &SymbolList::default(), modes, false)
         {
             let decoded = decode_data(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);
@@ -266,7 +268,7 @@ proptest! {
     fn round_trip_with_eci(input in input_with_eci_strategy(), mask in any::<u8>()) {
         let modes = modes_from_mask(mask);
         if let Ok((codewords, _)) =
-            encode_input_internal(&input, &SymbolList::default(), None, modes, false)
+            encode_input_internal(&input, &SymbolList::default(), modes, false)
         {
             let decoded = crate::decodation::decode_data_with_eci(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);

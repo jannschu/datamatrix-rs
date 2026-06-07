@@ -245,10 +245,16 @@ impl<'a> GenericDataEncoder<'a> {
         // ≡ 1 (mod 3) the two encodings tie, and which one wins is then decided by
         // tie-break ordering. We do not want this spec-correctness property to
         // depend on that, so we force it.
-        let (data, codewords) = match data.split_first() {
+        let (mut data, mut codewords) = match data.split_first() {
             Some((InputChar::Fnc1, rest)) => (rest, vec![FNC1]),
             _ => (data, vec![]),
         };
+        // Every symbol starts in ASCII, so a leading ECI needs no mode switch. We
+        // emit it here, because the planner needs ASCII to be enabled for it.
+        while let Some((InputChar::Eci(n), rest)) = data.split_first() {
+            codewords.extend(ascii::eci_codewords(*n));
+            data = rest;
+        }
         Self {
             data,
             input: data,
@@ -295,10 +301,6 @@ impl<'a> GenericDataEncoder<'a> {
                 break;
             }
         }
-    }
-
-    pub fn write_eci(&mut self, c: u32) {
-        self.codewords.extend(ascii::eci_codewords(c));
     }
 
     pub fn codewords(&mut self) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {

@@ -80,28 +80,21 @@ pub(crate) fn bytes_to_input(data: &[u8]) -> Vec<InputChar> {
     data.iter().map(|&b| InputChar::Byte(b)).collect()
 }
 
-/// Encode input to data codewords for Data Matrix.
+/// Encode [segments](Segment) to data codewords for Data Matrix.
+///
+/// Control functions like `FNC1` and `ECI` are carried in-band as
+/// [`Segment`]s, so the leading-`FNC1` GS1 indicator, mid-stream field
+/// separators, and ECI switches all flow through the same path. Fails if a
+/// [`Segment::Eci`] carries a number outside `0..=999999`.
 pub fn encode_data(
-    data: &[u8],
+    segments: &[Segment],
     symbol_list: &SymbolList,
-    eci: Option<u32>,
-    enabled_modes: impl Into<FlagSet<EncodationType>>,
-    use_macros: bool,
-) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
-    encode_data_internal(data, symbol_list, eci, enabled_modes, use_macros)
-}
-
-pub(crate) fn encode_data_internal(
-    data: &[u8],
-    symbol_list: &SymbolList,
-    eci: Option<u32>,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
     use_macros: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
     encode_input_internal(
-        &bytes_to_input(data),
+        &segments_to_input(segments)?,
         symbol_list,
-        eci,
         enabled_modes,
         use_macros,
     )
@@ -109,14 +102,14 @@ pub(crate) fn encode_data_internal(
 
 /// Encode a flattened [`InputChar`] stream to data codewords.
 ///
-/// This is the shared core of [`encode_data`] (plain bytes) and the segment
-/// based entry points that can carry control characters like `FNC1`. A leading
-/// [`InputChar::Fnc1`] is emitted as the first codeword (GS1 indicator); see
-/// [`GenericDataEncoder::with_size`].
+/// This is the shared core of [`encode_data`] and the builder's segment based
+/// entry points that can carry control characters like `FNC1` or `ECI`.
+/// Leading control characters are emitted as the first codewords; see
+/// [`GenericDataEncoder::with_size`] (FNC1) and
+/// [`GenericDataEncoder::use_macro_if_possible`] (the macro/ECI ordering).
 pub(crate) fn encode_input_internal(
     input: &[InputChar],
     symbol_list: &SymbolList,
-    eci: Option<u32>,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
     use_macros: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
@@ -124,16 +117,13 @@ pub(crate) fn encode_input_internal(
     if use_macros {
         encoder.use_macro_if_possible();
     }
-    if let Some(eci) = eci {
-        encoder.write_eci(eci);
-    }
     encoder.codewords()
 }
 
 /// Number of data codewords the encoder emits before padding.
 ///
-/// Uses the same options as the default [`encode_data`] path (no ECI, no
-/// macros, no FNC1) so it can be compared against `planner::optimize_cost`.
+/// Encodes plain bytes with no macros and no control characters, matching what
+/// `planner::optimize_cost` is compared against.
 #[cfg(test)]
 pub(crate) fn encode_data_unpadded_len(
     data: &[u8],
@@ -422,9 +412,8 @@ fn test_macro() {
 
     assert_eq!(
         encode_data(
-            b"[)>\x1E05\x1D01\x1E\x04",
+            &[Segment::Data(b"[)>\x1E05\x1D01\x1E\x04")],
             &SymbolList::default(),
-            None,
             EncodationType::all(),
             true,
         )
@@ -434,9 +423,8 @@ fn test_macro() {
     );
     assert_eq!(
         encode_data(
-            b"[)>\x1E06\x1D11\x1E\x04",
+            &[Segment::Data(b"[)>\x1E06\x1D11\x1E\x04")],
             &SymbolList::default(),
-            None,
             EncodationType::all(),
             true,
         )
