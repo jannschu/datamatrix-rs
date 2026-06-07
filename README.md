@@ -55,10 +55,14 @@ this approach allows high flexibility.
 - [x] Implement [Extended Rectangular Data Matrix (DMRE)](https://e-d-c.info/projekte/dmre.html)
       defined in ISO 21471 which adds more rectangular symbol sizes
 - [x] Tile placement decoding.
+- [x] GS1 Data Matrix via `FNC1`, both leading and as a field separator.
+- [x] Macro (05/06) compression of ISO/IEC 15434 envelopes.
+- [x] ECI encoding, including mid-stream switches.
 - [ ] Visual detection in images.
 - [ ] Detailed decoder output.
-- [ ] ECI support. This has progressed as far as I could get without buying the
-      standards for this (several hundred dollars).
+- [ ] ECI decoding. `decode_data` rejects ECI and `decode_str` only covers the
+      UTF-8/Latin-1 cases; the charset mapping tables need the standards
+      (several hundred dollars).
 
 Things in consideration for after that:
 
