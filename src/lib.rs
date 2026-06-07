@@ -673,6 +673,40 @@ fn test_eci_forces_switch_out_of_c40() {
 }
 
 #[test]
+fn test_leading_fnc1_suppresses_macro() {
+    use data::Segment;
+    // A leading FNC1 (GS1 indicator) and a Macro are mutually exclusive
+    // first-codeword format flags (Macro 05 abbreviates the ISO/IEC 15434
+    // Format 05 = GS1 envelope). Behind a leading FNC1 the encoder must NOT
+    // macro-compress a macro-shaped payload — that would push the Macro codeword
+    // into the second position. It keeps the FNC1 first and encodes the envelope
+    // literally.
+    let envelope = b"[)>\x1E05\x1D01034531200000111719112510ABCD1234\x1E\x04";
+    let code = DataMatrixBuilder::new()
+        .encode_segments(&[Segment::Fnc1, Segment::Data(envelope)])
+        .unwrap();
+    assert_eq!(code.data_codewords()[0], crate::encodation::ascii::FNC1);
+    assert!(!code.data_codewords().contains(&crate::encodation::MACRO05));
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, envelope);
+}
+
+#[test]
+fn test_macro_head_without_trail_is_not_compressed() {
+    use data::Segment;
+    // A payload that starts with the macro header but does not end with the
+    // trailer is not a complete envelope, so it must be encoded literally rather
+    // than macro-compressed (which would also chop off the final two bytes).
+    let not_an_envelope = b"[)>\x1E05\x1D0103453120000011AB";
+    let code =
+        DataMatrix::encode_segments(&[Segment::Data(not_an_envelope)], SymbolList::default())
+            .unwrap();
+    assert!(!code.data_codewords().contains(&crate::encodation::MACRO05));
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, not_an_envelope);
+}
+
+#[test]
 fn test_eci_out_of_range_is_rejected() {
     use data::Segment;
     // ECI numbers are limited to 0..=999999 (ISO/IEC 16022, 5.4).

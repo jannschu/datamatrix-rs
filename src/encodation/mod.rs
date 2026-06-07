@@ -262,13 +262,36 @@ impl<'a> GenericDataEncoder<'a> {
     }
 
     pub fn use_macro_if_possible(&mut self) {
-        if !self.codewords.is_empty() && !input_ends_with(self.data, MACRO_TRAIL) {
+        // The macro abbreviates ISO/IEC 15434 structural bytes (the
+        // `[)>`…`<RS><EOT>` envelope) that are only meaningful in the default
+        // interpretation. We therefore only compress when the envelope sits at
+        // the very start of the symbol, under the default interpretation:
+        //
+        //  * `self.codewords` must be empty — anything already emitted (a leading
+        //    FNC1) would push the macro out of the first codeword, and FNC1/macro
+        //    are mutually exclusive format flags anyway.
+        //  * no ECI may precede the header — an ECI changes the interpretation of
+        //    the header bytes, so abbreviating them to the default-interpretation
+        //    macro codeword would not be faithful. (This is underspecified in the
+        //    standard, so we stay conservative and just don't compress.)
+        if !self.codewords.is_empty() {
+            return;
+        }
+        let body = self.data;
+        // The macro only abbreviates a *complete* envelope. The trailer does not
+        // depend on which header matches, so check it once up front.
+        if !input_ends_with(body, MACRO_TRAIL) {
             return;
         }
         for (head, cw) in [(MACRO05_HEAD, MACRO05), (MACRO06_HEAD, MACRO06)] {
-            if input_starts_with(self.data, head) {
+            // The length check guarantees the slice below stays in bounds
+            // regardless of the header/trailer byte values. (With the current
+            // constants the header and trailer cannot overlap, so it never
+            // actually rejects a match, but it keeps the slice correct by
+            // construction.)
+            if body.len() >= head.len() + MACRO_TRAIL.len() && input_starts_with(body, head) {
                 self.codewords.push(cw);
-                self.data = &self.data[head.len()..self.data.len() - MACRO_TRAIL.len()];
+                self.data = &body[head.len()..body.len() - MACRO_TRAIL.len()];
                 break;
             }
         }
