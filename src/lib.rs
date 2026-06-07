@@ -97,7 +97,7 @@ pub use symbol_size::{SymbolList, SymbolSize};
 use alloc::vec::Vec;
 use flagset::FlagSet;
 
-use encodation::DataEncodingError;
+use encodation::{DataEncodingError, InputChar};
 use placement::{Bitmap, MatrixMap};
 
 #[cfg(test)]
@@ -214,10 +214,10 @@ impl DataMatrix {
         data: &[u8],
         symbol_list: I,
     ) -> Result<DataMatrix, DataEncodingError> {
-        DataMatrixBuilder::new()
-            .with_symbol_list(symbol_list)
-            .with_fnc1_start(true)
-            .encode(data)
+        DataMatrix::encode_segments(
+            &[data::Segment::Fnc1, data::Segment::Data(data)],
+            symbol_list,
+        )
     }
 
     /// Encode mixed data and control-character [segments](data::Segment).
@@ -301,6 +301,10 @@ impl DataMatrixBuilder {
 
     /// Specify whether the Data Matrix shall start with a `FNC1` codeword marking
     /// it as a GS1 Data Matrix.
+    #[deprecated(
+        since = "0.4.0",
+        note = "place a leading `Segment::Fnc1` and use `encode_segments` instead"
+    )]
     pub fn with_fnc1_start(self, fnc1_start: bool) -> Self {
         Self { fnc1_start, ..self }
     }
@@ -371,13 +375,13 @@ impl DataMatrixBuilder {
         self,
         segments: &[data::Segment],
     ) -> Result<DataMatrix, DataEncodingError> {
+        let input = self.with_leading_fnc1(data::segments_to_input(segments));
         let (codewords, size) = data::encode_input_internal(
-            &data::segments_to_input(segments),
+            &input,
             &self.symbol_list,
             None,
             self.encodation_types,
             self.use_macros,
-            self.fnc1_start,
         )?;
         Ok(DataMatrix::with_error_correction(codewords, size))
     }
@@ -388,15 +392,25 @@ impl DataMatrixBuilder {
         data: &[u8],
         eci: Option<u32>,
     ) -> Result<DataMatrix, DataEncodingError> {
-        let (codewords, size) = data::encode_data_internal(
-            data,
+        let input = self.with_leading_fnc1(data::bytes_to_input(data));
+        let (codewords, size) = data::encode_input_internal(
+            &input,
             &self.symbol_list,
             eci,
             self.encodation_types,
             self.use_macros,
-            self.fnc1_start,
         )?;
         Ok(DataMatrix::with_error_correction(codewords, size))
+    }
+
+    /// Prepend a leading `FNC1` if the deprecated [`with_fnc1_start`](Self::with_fnc1_start)
+    /// flag was set and there is none yet. A leading [`InputChar::Fnc1`] is emitted as
+    /// the first codeword.
+    fn with_leading_fnc1(&self, mut input: Vec<InputChar>) -> Vec<InputChar> {
+        if self.fnc1_start && input.first() != Some(&InputChar::Fnc1) {
+            input.insert(0, InputChar::Fnc1);
+        }
+        input
     }
 }
 
@@ -568,6 +582,42 @@ fn test_fnc1_forces_switch_out_of_edifact() {
         .unwrap();
     let decoded = data::decode_data(code.data_codewords()).unwrap();
     assert_eq!(decoded, b"XXXXXXXXXX\x1DYYYYYYYYYY");
+}
+
+#[test]
+fn test_leading_fnc1_is_first_codeword_even_in_tie() {
+    use data::Segment;
+    // A leading FNC1 must always be codeword 232 (the GS1 indicator). With a
+    // following C40 run whose value count is ≡ 1 (mod 3), encoding the FNC1 in
+    // ASCII vs. burying it in the C40 run cost the same; the encoder must still
+    // put 232 first rather than starting with a C40 latch (230).
+    for n in [7usize, 10, 13, 16] {
+        assert_eq!(n % 3, 1);
+        let body = alloc::vec![b'A'; n];
+        let code = DataMatrixBuilder::new()
+            .with_encodation_types(EncodationType::C40 | EncodationType::Ascii)
+            .encode_segments(&[Segment::Fnc1, Segment::Data(&body)])
+            .unwrap();
+        assert_eq!(
+            code.data_codewords()[0],
+            crate::encodation::ascii::FNC1,
+            "leading FNC1 not first codeword for n={n}",
+        );
+    }
+}
+
+#[test]
+#[allow(deprecated)]
+fn test_fnc1_start_and_leading_segment() {
+    use data::Segment;
+    // both ask for the same leading FNC1
+    let segments = [Segment::Fnc1, Segment::Data(b"01")];
+    let code = DataMatrixBuilder::new()
+        .with_fnc1_start(true)
+        .encode_segments(&segments)
+        .unwrap();
+    let expected = DataMatrix::encode_segments(&segments, SymbolList::default()).unwrap();
+    assert_eq!(code, expected);
 }
 
 #[test]

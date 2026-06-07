@@ -195,7 +195,7 @@ proptest! {
     fn round_trip_with_fnc1(input in input_with_fnc1_strategy(), mask in any::<u8>()) {
         let modes = modes_from_mask(mask);
         if let Ok((codewords, _)) =
-            encode_input_internal(&input, &SymbolList::default(), None, modes, false, false)
+            encode_input_internal(&input, &SymbolList::default(), None, modes, false)
         {
             let decoded = decode_data(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);

@@ -231,9 +231,19 @@ impl<'a> GenericDataEncoder<'a> {
         data: &'a [InputChar],
         symbol_list: &'a SymbolList,
         enabled_modes: FlagSet<EncodationType>,
-        start_with_fnc1: bool,
     ) -> Self {
-        let codewords = if start_with_fnc1 { vec![FNC1] } else { vec![] };
+        // A leading FNC1 is the GS1/industry mode indicator: it must be the very
+        // first codeword (232) for a scanner to recognise it. We emit it here and
+        // keep it out of mode planning. The planner would *almost* always produce
+        // 232 on its own (ASCII-leading is never costlier than burying the FNC1 in
+        // a C40/Text run), but when the following C40/Text run has a value count
+        // ≡ 1 (mod 3) the two encodings tie, and which one wins is then decided by
+        // tie-break ordering. We do not want this spec-correctness property to
+        // depend on that, so we force it.
+        let (data, codewords) = match data.split_first() {
+            Some((InputChar::Fnc1, rest)) => (rest, vec![FNC1]),
+            _ => (data, vec![]),
+        };
         Self {
             data,
             input: data,
@@ -388,7 +398,7 @@ impl<'a> GenericDataEncoder<'a> {
 #[test]
 fn test_empty() {
     let symbols = crate::SymbolList::default();
-    let mut enc = GenericDataEncoder::with_size(&[], &symbols, EncodationType::all(), false);
+    let mut enc = GenericDataEncoder::with_size(&[], &symbols, EncodationType::all());
     let (cw, _) = GenericDataEncoder::codewords(&mut enc).unwrap();
     assert_eq!(cw, vec![ascii::PAD, 175, 70]);
 }

@@ -72,7 +72,7 @@ pub fn encode_data(
     enabled_modes: impl Into<FlagSet<EncodationType>>,
     use_macros: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
-    encode_data_internal(data, symbol_list, eci, enabled_modes, use_macros, false)
+    encode_data_internal(data, symbol_list, eci, enabled_modes, use_macros)
 }
 
 pub(crate) fn encode_data_internal(
@@ -81,7 +81,6 @@ pub(crate) fn encode_data_internal(
     eci: Option<u32>,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
     use_macros: bool,
-    fnc1_start: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
     encode_input_internal(
         &bytes_to_input(data),
@@ -89,24 +88,23 @@ pub(crate) fn encode_data_internal(
         eci,
         enabled_modes,
         use_macros,
-        fnc1_start,
     )
 }
 
 /// Encode a flattened [`InputChar`] stream to data codewords.
 ///
 /// This is the shared core of [`encode_data`] (plain bytes) and the segment
-/// based entry points that can carry control characters like `FNC1`.
+/// based entry points that can carry control characters like `FNC1`. A leading
+/// [`InputChar::Fnc1`] is emitted as the first codeword (GS1 indicator); see
+/// [`GenericDataEncoder::with_size`].
 pub(crate) fn encode_input_internal(
     input: &[InputChar],
     symbol_list: &SymbolList,
     eci: Option<u32>,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
     use_macros: bool,
-    fnc1_start: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
-    let mut encoder =
-        GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into(), fnc1_start);
+    let mut encoder = GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into());
     if use_macros {
         encoder.use_macro_if_possible();
     }
@@ -137,8 +135,7 @@ pub(crate) fn encode_input_unpadded_len(
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<usize> {
-    let mut encoder =
-        GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into(), false);
+    let mut encoder = GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into());
     encoder.unpadded_len().ok()
 }
 
