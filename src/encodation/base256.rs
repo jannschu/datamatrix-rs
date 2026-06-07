@@ -46,7 +46,7 @@ pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncoding
 
     loop {
         if let Some(ch) = ctx.eat() {
-            ctx.push(ch);
+            ctx.push(ch.byte()?);
         }
         if !ctx.has_more_characters() || ctx.maybe_switch_mode()? {
             write_length(ctx, start)?;

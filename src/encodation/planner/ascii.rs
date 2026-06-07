@@ -1,5 +1,6 @@
 use super::ContextInformation;
 use super::{Frac, Plan, StepResult};
+use crate::encodation::InputChar;
 
 #[derive(Debug, PartialEq, Clone)]
 pub(super) struct AsciiPlan<T: ContextInformation> {
@@ -48,8 +49,7 @@ impl<T: ContextInformation> Plan for AsciiPlan<T> {
                 .ctx
                 .rest()
                 .iter()
-                .cloned()
-                .take_while(u8::is_ascii_digit)
+                .take_while(|c| c.is_ascii_digit())
                 .count();
             self.digits_ahead = (ascii_digits / 2) * 2;
             self.ctx.write(self.digits_ahead / 2);
@@ -63,12 +63,18 @@ impl<T: ContextInformation> Plan for AsciiPlan<T> {
                 self.digits_ahead -= 1;
                 // those were already written to ctx above
                 self.cost += Frac::new(1, 2);
-            } else if ch <= 127 {
-                self.cost += 1;
-                self.ctx.write(1);
             } else {
-                self.cost += 2;
-                self.ctx.write(2);
+                // FNC1 is a single codeword, like a low-ASCII byte
+                match ch {
+                    InputChar::Fnc1 | InputChar::Byte(0..=127) => {
+                        self.cost += 1;
+                        self.ctx.write(1);
+                    }
+                    InputChar::Byte(128..=255) => {
+                        self.cost += 2;
+                        self.ctx.write(2);
+                    }
+                }
             }
         }
         Some(StepResult { end, unbeatable })

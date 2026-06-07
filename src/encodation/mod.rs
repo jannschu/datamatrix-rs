@@ -45,6 +45,67 @@ pub enum DataEncodingError {
     SymbolListEmpty,
 }
 
+/// A single input character for the encoder.
+///
+/// Ordinary data is a [`Byte`](InputChar::Byte). Control functions like `FNC1`
+/// have no data byte representation, hence the dedicated variants. This is the
+/// internal counterpart of the public [`Segment`](crate::data::Segment) input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputChar {
+    /// A Latin-1 data byte.
+    Byte(u8),
+    /// An `FNC1` symbol (GS1 / industry identifier when leading, otherwise a
+    /// field separator that decoders return as byte 29).
+    Fnc1,
+}
+
+impl InputChar {
+    /// The data byte of this character.
+    ///
+    /// The encodation schemes that cannot represent control characters (X12,
+    /// EDIFACT, Base 256) call this to obtain the byte to encode. The planner is
+    /// responsible for never routing a control character into those schemes, so
+    /// this normally never fails; the [`Err`] is a safety net that turns a
+    /// planner mismatch into a recoverable error instead of a panic.
+    #[inline]
+    pub(crate) fn byte(self) -> Result<u8, DataEncodingError> {
+        match self {
+            InputChar::Byte(b) => Ok(b),
+            InputChar::Fnc1 => Err(DataEncodingError::TooMuchOrIllegalData),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_fnc1(self) -> bool {
+        matches!(self, InputChar::Fnc1)
+    }
+
+    #[inline]
+    pub(crate) fn is_ascii_digit(self) -> bool {
+        matches!(self, InputChar::Byte(b) if b.is_ascii_digit())
+    }
+}
+
+impl PartialEq<u8> for InputChar {
+    fn eq(&self, other: &u8) -> bool {
+        matches!(self, InputChar::Byte(b) if b == other)
+    }
+}
+
+/// Does `data` start with the byte pattern `pat`? Control characters never match.
+fn input_starts_with(data: &[InputChar], pat: &[u8]) -> bool {
+    data.len() >= pat.len() && pat.iter().zip(data).all(|(b, c)| c == b)
+}
+
+/// Does `data` end with the byte pattern `pat`? Control characters never match.
+fn input_ends_with(data: &[InputChar], pat: &[u8]) -> bool {
+    data.len() >= pat.len()
+        && pat
+            .iter()
+            .zip(&data[data.len() - pat.len()..])
+            .all(|(b, c)| c == b)
+}
+
 trait EncodingContext {
     /// Look ahead and switch the mode if necessary.
     ///
@@ -58,11 +119,11 @@ trait EncodingContext {
     /// two spaces left and `extra_codewords` is 1, then the function returns `Some(1)`.
     fn symbol_size_left(&mut self, extra_codewords: usize) -> Option<usize>;
 
-    fn eat(&mut self) -> Option<u8>;
+    fn eat(&mut self) -> Option<InputChar>;
 
     fn backup(&mut self, steps: usize);
 
-    fn rest(&self) -> &[u8];
+    fn rest(&self) -> &[InputChar];
 
     fn push(&mut self, ch: u8);
 
@@ -87,8 +148,8 @@ trait EncodingContext {
 }
 
 pub(crate) struct GenericDataEncoder<'a> {
-    data: &'a [u8],
-    input: &'a [u8],
+    data: &'a [InputChar],
+    input: &'a [InputChar],
     encodation: EncodationType,
     symbol_list: &'a SymbolList,
     planned_switches: Vec<(usize, EncodationType)>,
@@ -128,7 +189,7 @@ impl<'a> EncodingContext for GenericDataEncoder<'a> {
             .space_left_for(self.codewords.len() + extra_codewords)
     }
 
-    fn eat(&mut self) -> Option<u8> {
+    fn eat(&mut self) -> Option<InputChar> {
         let (ch, rest) = self.data.split_first()?;
         self.data = rest;
         Some(*ch)
@@ -139,7 +200,7 @@ impl<'a> EncodingContext for GenericDataEncoder<'a> {
         self.data = &self.input[offset..];
     }
 
-    fn rest(&self) -> &[u8] {
+    fn rest(&self) -> &[InputChar] {
         self.data
     }
 
@@ -167,7 +228,7 @@ impl<'a> EncodingContext for GenericDataEncoder<'a> {
 
 impl<'a> GenericDataEncoder<'a> {
     pub fn with_size(
-        data: &'a [u8],
+        data: &'a [InputChar],
         symbol_list: &'a SymbolList,
         enabled_modes: FlagSet<EncodationType>,
         start_with_fnc1: bool,
@@ -186,11 +247,11 @@ impl<'a> GenericDataEncoder<'a> {
     }
 
     pub fn use_macro_if_possible(&mut self) {
-        if !self.codewords.is_empty() && !self.data.ends_with(MACRO_TRAIL) {
+        if !self.codewords.is_empty() && !input_ends_with(self.data, MACRO_TRAIL) {
             return;
         }
         for (head, cw) in [(MACRO05_HEAD, MACRO05), (MACRO06_HEAD, MACRO06)] {
-            if self.data.starts_with(head) {
+            if input_starts_with(self.data, head) {
                 self.codewords.push(cw);
                 self.data = &self.data[head.len()..self.data.len() - MACRO_TRAIL.len()];
                 break;

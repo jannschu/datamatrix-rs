@@ -1,6 +1,6 @@
 use arrayvec::ArrayVec;
 
-use super::{DataEncodingError, EncodingContext, ascii};
+use super::{DataEncodingError, EncodingContext, InputChar, ascii};
 
 pub(crate) const UNLATCH: u8 = 0b01_1111;
 
@@ -11,8 +11,8 @@ use alloc::vec;
 use pretty_assertions::assert_eq;
 
 #[inline]
-pub(crate) fn is_encodable(ch: u8) -> bool {
-    matches!(ch, 32..=94)
+pub(crate) fn is_encodable(ch: InputChar) -> bool {
+    matches!(ch, InputChar::Byte(32..=94))
 }
 
 /// Encode 1 to 4 characters using EDIFACT and write it to the context.
@@ -41,9 +41,9 @@ fn handle_end<T: EncodingContext>(
         // The standard allows ASCII encoding without UNLATCH if there
         // are <= 2 words of space left in the symbol and
         // we can encode the rest with ASCII in this space.
-        let rest: ArrayVec<u8, 4> = symbols
+        let rest: ArrayVec<InputChar, 4> = symbols
             .iter()
-            .copied()
+            .map(|&b| InputChar::Byte(b))
             .chain(ctx.rest().iter().copied())
             .collect();
         let ascii_size = ascii::encoding_size(&rest);
@@ -98,7 +98,7 @@ fn handle_end<T: EncodingContext>(
 pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
     let mut symbols = ArrayVec::<u8, 4>::new();
     while let Some(ch) = ctx.eat() {
-        symbols.push(ch);
+        symbols.push(ch.byte()?);
 
         if symbols.len() == 4 {
             write4(ctx, &symbols);

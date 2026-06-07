@@ -3,7 +3,10 @@ use core::fmt::{Debug, Error, Formatter};
 
 use flagset::FlagSet;
 
-use crate::{encodation::encodation_type::EncodationType, symbol_size::SymbolList};
+use crate::{
+    encodation::{InputChar, encodation_type::EncodationType},
+    symbol_size::SymbolList,
+};
 
 use super::{
     ContextInformation, Plan, StepResult, ascii::AsciiPlan, base256::Base256Plan, c40::C40Plan,
@@ -74,7 +77,7 @@ impl<'a> GenericPlan<'a> {
     /// Create an instance which starts with the given encodation type.
     pub(super) fn for_mode(
         mode: EncodationType,
-        data: &'a [u8],
+        data: &'a [InputChar],
         written: usize,
         symbol_list: &'a SymbolList,
     ) -> Self {
@@ -236,14 +239,14 @@ impl<'a> Plan for GenericPlan<'a> {
 
 #[derive(Debug, PartialEq, Clone)]
 pub(super) struct Context<'a> {
-    data: &'a [u8],
+    data: &'a [InputChar],
     symbol_list: &'a SymbolList,
     consumed: usize,
     written: usize,
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(data: &'a [u8], symbol_list: &'a SymbolList) -> Self {
+    pub(super) fn new(data: &'a [InputChar], symbol_list: &'a SymbolList) -> Self {
         Self {
             data,
             symbol_list,
@@ -262,11 +265,11 @@ impl<'a> ContextInformation for Context<'a> {
         self.written += size;
     }
 
-    fn rest(&self) -> &[u8] {
+    fn rest(&self) -> &[InputChar] {
         self.data
     }
 
-    fn eat(&mut self) -> Option<u8> {
+    fn eat(&mut self) -> Option<InputChar> {
         if let Some((ch, rest)) = self.data.split_first() {
             self.data = rest;
             self.consumed += 1;
@@ -280,7 +283,8 @@ impl<'a> ContextInformation for Context<'a> {
 #[test]
 fn test_add_switch_ascii() {
     let symbols = crate::SymbolList::default();
-    let mut plan = GenericPlan::for_mode(EncodationType::Ascii, b"[]ABC01", 0, &symbols);
+    let data = super::input(b"[]ABC01");
+    let mut plan = GenericPlan::for_mode(EncodationType::Ascii, &data, 0, &symbols);
     plan.step();
     plan.step();
     plan.step();

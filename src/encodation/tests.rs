@@ -2,7 +2,7 @@ use alloc::{vec, vec::Vec};
 
 use flagset::FlagSet;
 
-use super::{DataEncodingError, EncodingContext, encodation_type::EncodationType};
+use super::{DataEncodingError, EncodingContext, InputChar, encodation_type::EncodationType};
 use crate::data::encode_data;
 use crate::symbol_size::SymbolList;
 
@@ -12,8 +12,8 @@ use pretty_assertions::assert_eq;
 /// Encodation context that is only used in tests.
 pub(super) struct TestEncodingContext {
     /// Contains bytes that were consumed by the parser.
-    pub(super) removed: Vec<u8>,
-    pub(super) data: Vec<u8>,
+    pub(super) removed: Vec<InputChar>,
+    pub(super) data: Vec<InputChar>,
     pub(super) codewords: Vec<u8>,
     pub(super) mode: EncodationType,
     /// Available size in the symbol.
@@ -23,7 +23,7 @@ pub(super) struct TestEncodingContext {
 }
 
 impl TestEncodingContext {
-    pub fn new(data: Vec<u8>, size: usize, count: isize) -> Self {
+    pub fn new(data: Vec<InputChar>, size: usize, count: isize) -> Self {
         Self {
             data,
             codewords: Vec::new(),
@@ -50,7 +50,7 @@ impl EncodingContext for TestEncodingContext {
         }
     }
 
-    fn eat(&mut self) -> Option<u8> {
+    fn eat(&mut self) -> Option<InputChar> {
         if self.data.is_empty() {
             None
         } else {
@@ -66,7 +66,7 @@ impl EncodingContext for TestEncodingContext {
         }
     }
 
-    fn rest(&self) -> &[u8] {
+    fn rest(&self) -> &[InputChar] {
         &self.data
     }
 

@@ -20,8 +20,11 @@ use alloc::vec::Vec;
 use flagset::FlagSet;
 use proptest::prelude::*;
 
-use super::EncodationType;
-use crate::data::{decode_data, encode_data, encode_data_unpadded_len};
+use super::{EncodationType, InputChar};
+use crate::data::{
+    decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
+    encode_input_unpadded_len,
+};
 use crate::encodation::planner::optimize_cost;
 use crate::symbol_size::{SymbolList, SymbolSize};
 
@@ -59,6 +62,36 @@ fn data_strategy() -> impl Strategy<Value = Vec<u8>> {
     ]
 }
 
+/// Like [`data_strategy`] but with `FNC1` control characters interspersed.
+///
+/// The first character is always a data byte: a leading `FNC1` codeword is the
+/// GS1 mode indicator and is consumed (not returned as data) by the decoder, so
+/// it would not round-trip as a field separator.
+fn input_with_fnc1_strategy() -> impl Strategy<Value = Vec<InputChar>> {
+    (data_strategy(), any::<u64>()).prop_map(|(bytes, mask)| {
+        let mut out = Vec::new();
+        for (i, &b) in bytes.iter().enumerate() {
+            // insert an FNC1 before this byte, but never at the very start
+            if i > 0 && mask & (1 << (i % 64)) != 0 {
+                out.push(InputChar::Fnc1);
+            }
+            out.push(InputChar::Byte(b));
+        }
+        out
+    })
+}
+
+/// Decoded byte each input character is expected to produce (FNC1 -> 29).
+fn expected_decoding(input: &[InputChar]) -> Vec<u8> {
+    input
+        .iter()
+        .map(|c| match c {
+            InputChar::Byte(b) => *b,
+            InputChar::Fnc1 => 29,
+        })
+        .collect()
+}
+
 /// Symbol lists with different shapes, including single fixed sizes whose tight
 /// capacity means padding cannot mask a one-codeword divergence.
 fn symbols_strategy() -> impl Strategy<Value = SymbolList> {
@@ -91,7 +124,13 @@ proptest! {
     ) {
         let modes = modes_from_mask(mask);
         if let Some(actual) = encode_data_unpadded_len(&data, &symbols, modes) {
-            let predicted = optimize_cost(&data, 0, EncodationType::Ascii, &symbols, modes);
+            let predicted = optimize_cost(
+                &crate::data::bytes_to_input(&data),
+                0,
+                EncodationType::Ascii,
+                &symbols,
+                modes,
+            );
             prop_assert_eq!(
                 predicted, Some(actual),
                 "planner predicted {:?} codewords but encoder produced {}; data={:?} modes={:?}",
@@ -129,6 +168,38 @@ proptest! {
             let decoded = decode_data(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for data {:?}", decoded, data);
             prop_assert_eq!(decoded.unwrap(), data);
+        }
+    }
+
+    /// The planner/encoder consistency invariant must also hold for input that
+    /// contains mid-stream FNC1 control characters.
+    #[test]
+    fn planner_cost_matches_encoder_length_with_fnc1(
+        input in input_with_fnc1_strategy(),
+        mask in any::<u8>(),
+        symbols in symbols_strategy(),
+    ) {
+        let modes = modes_from_mask(mask);
+        if let Some(actual) = encode_input_unpadded_len(&input, &symbols, modes) {
+            let predicted = optimize_cost(&input, 0, EncodationType::Ascii, &symbols, modes);
+            prop_assert_eq!(
+                predicted, Some(actual),
+                "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
+                predicted, actual, input, modes,
+            );
+        }
+    }
+
+    /// Encoding FNC1-bearing input and decoding returns each FNC1 as byte 29.
+    #[test]
+    fn round_trip_with_fnc1(input in input_with_fnc1_strategy(), mask in any::<u8>()) {
+        let modes = modes_from_mask(mask);
+        if let Ok((codewords, _)) =
+            encode_input_internal(&input, &SymbolList::default(), None, modes, false, false)
+        {
+            let decoded = decode_data(&codewords);
+            prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);
+            prop_assert_eq!(decoded.unwrap(), expected_decoding(&input));
         }
     }
 }

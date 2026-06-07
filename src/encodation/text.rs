@@ -1,4 +1,4 @@
-use super::{DataEncodingError, EncodingContext, c40};
+use super::{DataEncodingError, EncodingContext, InputChar, c40};
 use arrayvec::ArrayVec;
 
 fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
@@ -11,15 +11,23 @@ fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     c40::low_ascii_to_c40_symbols(ctx, new_ch);
 }
 
-pub fn in_base_set(ch: u8) -> bool {
-    matches!(ch, b' ' | b'0'..=b'9' | b'a'..=b'z')
+pub fn in_base_set(ch: InputChar) -> bool {
+    matches!(ch, InputChar::Byte(b' ' | b'0'..=b'9' | b'a'..=b'z'))
 }
 
-pub fn val_size(ch: u8) -> u8 {
+pub fn val_size(ch: InputChar) -> u8 {
+    match ch {
+        // FNC1 is encoded as Shift 2 + value, like a two-value punctuation char
+        InputChar::Fnc1 => 2,
+        InputChar::Byte(b) => val_size_byte(b),
+    }
+}
+
+fn val_size_byte(ch: u8) -> u8 {
     match ch {
         b' ' | b'0'..=b'9' | b'a'..=b'z' => 1,
         0..=31 | 33..=47 | 58..=96 | 123..=127 => 2,
-        ch @ 128..=255 => 2 + val_size(ch - 128),
+        ch @ 128..=255 => 2 + val_size_byte(ch - 128),
     }
 }
 

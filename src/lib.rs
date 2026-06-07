@@ -70,8 +70,11 @@
 //! is done and exposed in the API. All that is missing is a detector to extract a matrix of true and false values
 //! from an image. A general purpose detector is planned for the future, though.
 //!
-//! Other limitations: Currently there is only [limited support for GS1](DataMatrix::encode_gs1)/FNC1 character encoding,
-//! [limited ECI encoding](DataMatrix::encode_str), no structured append, and no reader programming. The decoding output
+//! FNC1 can be placed anywhere in the input via [segments](DataMatrixBuilder::encode_segments),
+//! which covers GS1 Data Matrix (see also [encode_gs1](DataMatrix::encode_gs1)).
+//!
+//! Other limitations: [limited ECI encoding](DataMatrix::encode_str) (no mid-stream ECI),
+//! no structured append, and no reader programming. The decoding output
 //! format specified in ISO/IEC 15424 is also not implemented (metadata, ECI, etc.), if you have a use case for this
 //! please open an issue.
 
@@ -195,7 +198,9 @@ impl DataMatrix {
     /// the `FNC1` codeword is added in the first
     /// position.
     ///
-    /// Encoding `FNC1` in later positions is not implemented as of now.
+    /// To place `FNC1` in later positions (the usual GS1 separator between
+    /// variable-length element strings), use [encode_segments()](Self::encode_segments)
+    /// with [`Segment::Fnc1`](data::Segment::Fnc1).
     ///
     /// ```rust
     /// # use datamatrix::{DataMatrix, SymbolList, data::DataEncodingError};
@@ -213,6 +218,45 @@ impl DataMatrix {
             .with_symbol_list(symbol_list)
             .with_fnc1_start(true)
             .encode(data)
+    }
+
+    /// Encode mixed data and control-character [segments](data::Segment).
+    ///
+    /// This is a wrapper for [DataMatrixBuilder::encode_segments]. It allows
+    /// `FNC1` symbols anywhere in the input, e.g. as separators in a GS1 Data
+    /// Matrix.
+    ///
+    /// ```rust
+    /// # use datamatrix::{DataMatrix, SymbolList, data::Segment};
+    /// let data_matrix = DataMatrix::encode_segments(
+    ///     &[
+    ///         Segment::Data(b"0103453120000011"),
+    ///         Segment::Fnc1,
+    ///         Segment::Data(b"2110"),
+    ///     ],
+    ///     SymbolList::default(),
+    /// )?;
+    /// # Ok::<(), datamatrix::data::DataEncodingError>(())
+    /// ```
+    pub fn encode_segments<I: Into<SymbolList>>(
+        segments: &[data::Segment],
+        symbol_list: I,
+    ) -> Result<DataMatrix, DataEncodingError> {
+        DataMatrixBuilder::new()
+            .with_symbol_list(symbol_list)
+            .encode_segments(segments)
+    }
+
+    /// Append error correction to data codewords and build the symbol.
+    fn with_error_correction(mut codewords: Vec<u8>, size: SymbolSize) -> DataMatrix {
+        let ecc = errorcode::encode_error(&codewords, size);
+        let num_data_codewords = codewords.len();
+        codewords.extend_from_slice(&ecc);
+        DataMatrix {
+            size,
+            codewords,
+            num_data_codewords,
+        }
     }
 }
 
@@ -307,13 +351,44 @@ impl DataMatrixBuilder {
         }
     }
 
+    /// Encode mixed data and control-character [segments](data::Segment).
+    ///
+    /// Unlike [encode()](Self::encode), which takes plain bytes, this accepts
+    /// `FNC1` symbols anywhere in the input, not just at the start. This is the
+    /// general way to produce GS1 Data Matrix codes whose variable-length
+    /// element strings are separated by `FNC1`.
+    ///
+    /// ```rust
+    /// # use datamatrix::{DataMatrixBuilder, data::Segment};
+    /// let code = DataMatrixBuilder::new().encode_segments(&[
+    ///     Segment::Data(b"0103453120000011"),
+    ///     Segment::Fnc1,
+    ///     Segment::Data(b"2110"),
+    /// ])?;
+    /// # Ok::<(), datamatrix::data::DataEncodingError>(())
+    /// ```
+    pub fn encode_segments(
+        self,
+        segments: &[data::Segment],
+    ) -> Result<DataMatrix, DataEncodingError> {
+        let (codewords, size) = data::encode_input_internal(
+            &data::segments_to_input(segments),
+            &self.symbol_list,
+            None,
+            self.encodation_types,
+            self.use_macros,
+            self.fnc1_start,
+        )?;
+        Ok(DataMatrix::with_error_correction(codewords, size))
+    }
+
     #[doc(hidden)]
     pub fn encode_eci(
         self,
         data: &[u8],
         eci: Option<u32>,
     ) -> Result<DataMatrix, DataEncodingError> {
-        let (mut codewords, size) = data::encode_data_internal(
+        let (codewords, size) = data::encode_data_internal(
             data,
             &self.symbol_list,
             eci,
@@ -321,14 +396,7 @@ impl DataMatrixBuilder {
             self.use_macros,
             self.fnc1_start,
         )?;
-        let ecc = errorcode::encode_error(&codewords, size);
-        let num_data_codewords = codewords.len();
-        codewords.extend_from_slice(&ecc);
-        Ok(DataMatrix {
-            size,
-            codewords,
-            num_data_codewords,
-        })
+        Ok(DataMatrix::with_error_correction(codewords, size))
     }
 }
 
@@ -445,4 +513,72 @@ fn test_simple_gs1() {
 
     let decoded = data::decode_data(result.data_codewords()).unwrap();
     assert_eq!(decoded, data);
+}
+
+#[test]
+fn test_fnc1_mid_stream_ascii() {
+    use data::Segment;
+    let code = DataMatrix::encode_segments(
+        &[Segment::Data(b"A"), Segment::Fnc1, Segment::Data(b"B")],
+        SymbolList::default(),
+    )
+    .unwrap();
+    // FNC1 is emitted as codeword 232 in ASCII mode ...
+    assert!(
+        code.data_codewords()
+            .contains(&crate::encodation::ascii::FNC1)
+    );
+    // ... and decoders return it as byte 29.
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"A\x1DB");
+}
+
+#[test]
+fn test_fnc1_in_c40() {
+    use data::Segment;
+    // A C40-favourable run with an FNC1 in the middle. Restricting to C40 forces
+    // the encoder to represent FNC1 as Shift 2 + 27 inside the C40 stream.
+    let code = DataMatrixBuilder::new()
+        .with_encodation_types(EncodationType::C40)
+        .encode_segments(&[
+            Segment::Data(b"AAAAAA"),
+            Segment::Fnc1,
+            Segment::Data(b"BBBBBB"),
+        ])
+        .unwrap();
+    assert_eq!(
+        code.data_codewords()[0],
+        crate::encodation::ascii::LATCH_C40
+    );
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"AAAAAA\x1DBBBBBB");
+}
+
+#[test]
+fn test_fnc1_forces_switch_out_of_edifact() {
+    use data::Segment;
+    // EDIFACT cannot represent FNC1, so the planner must leave EDIFACT for it.
+    let code = DataMatrixBuilder::new()
+        .with_encodation_types(EncodationType::Edifact | EncodationType::Ascii)
+        .encode_segments(&[
+            Segment::Data(b"XXXXXXXXXX"),
+            Segment::Fnc1,
+            Segment::Data(b"YYYYYYYYYY"),
+        ])
+        .unwrap();
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"XXXXXXXXXX\x1DYYYYYYYYYY");
+}
+
+#[test]
+fn test_fnc1_falls_back_to_ascii_base() {
+    use data::Segment;
+    // ASCII is always the base mode, so even when only X12 is requested the
+    // FNC1 (which X12 cannot represent) still encodes via the ASCII base.
+    let code = DataMatrixBuilder::new()
+        .with_encodation_types(EncodationType::X12)
+        .encode_segments(&[Segment::Data(b"123"), Segment::Fnc1])
+        .unwrap();
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"123\x1D");
 }

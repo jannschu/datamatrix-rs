@@ -4,26 +4,26 @@ use core::marker::PhantomData;
 use super::ContextInformation;
 use super::frac::C;
 use super::{Frac, Plan, StepResult};
-use crate::encodation::{ascii, c40};
+use crate::encodation::{InputChar, ascii, c40};
 
 #[cfg(test)]
 use pretty_assertions::assert_eq;
 
 pub(super) trait CharsetInfo: Clone + Debug + PartialEq {
-    fn val_size(ch: u8) -> u8;
+    fn val_size(ch: InputChar) -> u8;
 
-    fn in_base_set(ch: &u8) -> bool;
+    fn in_base_set(ch: &InputChar) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct C40Charset;
 
 impl CharsetInfo for C40Charset {
-    fn val_size(ch: u8) -> u8 {
+    fn val_size(ch: InputChar) -> u8 {
         c40::val_size(ch)
     }
 
-    fn in_base_set(ch: &u8) -> bool {
+    fn in_base_set(ch: &InputChar) -> bool {
         c40::in_base_set(*ch)
     }
 }
@@ -34,7 +34,7 @@ pub(super) struct C40LikePlan<T: ContextInformation, U: CharsetInfo> {
     ctx: T,
     values: u8,
     unbeatable_reads: usize,
-    ch: u8,
+    ch: InputChar,
     two_digit_ascii_end: bool,
     /// Codewords used by a two-trailing-digit ASCII ending (set at detection).
     two_digit_tail: u8,
@@ -47,7 +47,7 @@ impl<T: ContextInformation, U: CharsetInfo> C40LikePlan<T, U> {
         Self {
             ctx,
             values: 0,
-            ch: 0,
+            ch: InputChar::Byte(0),
             unbeatable_reads: 0,
             cost: 0.into(),
             two_digit_ascii_end: false,
@@ -61,9 +61,9 @@ impl<T: ContextInformation, U: CharsetInfo> C40LikePlan<T, U> {
     }
 }
 
-pub(super) fn unbeatable_strike<F>(rest: &[u8], nice_char: F) -> usize
+pub(super) fn unbeatable_strike<F>(rest: &[InputChar], nice_char: F) -> usize
 where
-    F: Fn(&u8) -> bool,
+    F: Fn(&InputChar) -> bool,
 {
     let mut consecutive_digits = 0;
     let mut unbeatable_reads = 0;
@@ -213,7 +213,8 @@ fn test_eod_case1() {
     use super::generic::Context;
 
     let symbols = crate::SymbolList::default();
-    let mut plan = C40Plan::new(Context::new(b"DEABCFG", &symbols));
+    let data = super::input(b"DEABCFG");
+    let mut plan = C40Plan::new(Context::new(&data, &symbols));
     for _ in 0..7 {
         plan.step();
     }

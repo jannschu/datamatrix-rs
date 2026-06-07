@@ -6,12 +6,14 @@ use alloc::{vec, vec::Vec};
 #[cfg(test)]
 use pretty_assertions::assert_eq;
 
-use super::{DataEncodingError, EncodingContext, ascii};
+use super::{DataEncodingError, EncodingContext, InputChar, ascii};
 
 const SHIFT1: u8 = 0;
 const SHIFT2: u8 = 1;
 const SHIFT3: u8 = 2;
 const UPPER_SHIFT: u8 = 30;
+/// FNC1 in the C40/Text Shift 2 set.
+const FNC1_SHIFT2: u8 = 27;
 
 #[inline(always)]
 pub(super) fn low_ascii_to_c40_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
@@ -47,15 +49,23 @@ pub(super) fn low_ascii_to_c40_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     }
 }
 
-pub(super) fn in_base_set(ch: u8) -> bool {
-    matches!(ch, b' ' | b'0'..=b'9' | b'A'..=b'Z')
+pub(super) fn in_base_set(ch: InputChar) -> bool {
+    matches!(ch, InputChar::Byte(b' ' | b'0'..=b'9' | b'A'..=b'Z'))
 }
 
-pub(super) fn val_size(ch: u8) -> u8 {
+pub(super) fn val_size(ch: InputChar) -> u8 {
+    match ch {
+        // FNC1 is encoded as Shift 2 + value, like a two-value punctuation char
+        InputChar::Fnc1 => 2,
+        InputChar::Byte(b) => val_size_byte(b),
+    }
+}
+
+fn val_size_byte(ch: u8) -> u8 {
     match ch {
         b' ' | b'0'..=b'9' | b'A'..=b'Z' => 1,
         0..=31 | 33..=47 | 58..=64 | 91..=127 => 2,
-        ch => 2 + val_size(ch - 128),
+        ch => 2 + val_size_byte(ch - 128),
     }
 }
 
@@ -68,7 +78,7 @@ pub(super) fn write_three_values<T: EncodingContext>(ctx: &mut T, c1: u8, c2: u8
 
 pub(super) fn handle_end<T>(
     ctx: &mut T,
-    last_ch: u8,
+    last_ch: InputChar,
     mut buf: ArrayVec<u8, 6>,
 ) -> Result<(), DataEncodingError>
 where
@@ -153,7 +163,7 @@ where
     F: Fn(&mut ArrayVec<u8, 6>, u8),
 {
     let mut buf = ArrayVec::new();
-    let mut last_ch = 0;
+    let mut last_ch = InputChar::Byte(0);
     while let Some(ch) = ctx.eat() {
         // buf empty and only two digits remain?
         if buf.is_empty()
@@ -180,14 +190,18 @@ where
     handle_end(ctx, last_ch, buf)
 }
 
-fn to_vals<F>(buf: &mut ArrayVec<u8, 6>, ch: u8, low_ascii_write: F) -> usize
+fn to_vals<F>(buf: &mut ArrayVec<u8, 6>, ch: InputChar, low_ascii_write: F) -> usize
 where
     F: Fn(&mut ArrayVec<u8, 6>, u8),
 {
     let len_before = buf.len();
     match ch {
-        ch @ 0..=127 => low_ascii_write(buf, ch),
-        ch @ 128..=255 => {
+        InputChar::Fnc1 => {
+            buf.push(SHIFT2);
+            buf.push(FNC1_SHIFT2);
+        }
+        InputChar::Byte(ch @ 0..=127) => low_ascii_write(buf, ch),
+        InputChar::Byte(ch @ 128..=255) => {
             buf.push(SHIFT2);
             buf.push(UPPER_SHIFT);
             low_ascii_write(buf, ch - 128);
@@ -205,7 +219,7 @@ fn vals(data: &[u8]) -> Vec<u8> {
     let mut vals = Vec::new();
     for ch in data.iter().cloned() {
         let mut buf = ArrayVec::new();
-        to_vals(&mut buf, ch, low_ascii_to_c40_symbols);
+        to_vals(&mut buf, InputChar::Byte(ch), low_ascii_to_c40_symbols);
         vals.extend(buf.iter());
     }
     vals

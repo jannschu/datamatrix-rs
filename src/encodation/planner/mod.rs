@@ -14,20 +14,28 @@ mod generic;
 mod shortest_path;
 use frac::Frac;
 
+use super::InputChar;
+
 pub(crate) use shortest_path::optimize;
 #[cfg(test)]
 pub(crate) use shortest_path::optimize_cost;
 
+/// Wrap plain bytes as [`InputChar`]s for tests.
+#[cfg(test)]
+pub(super) fn input(bytes: &[u8]) -> alloc::vec::Vec<InputChar> {
+    crate::data::bytes_to_input(bytes)
+}
+
 trait ContextInformation: Clone {
     fn symbol_size_left(&self, extra_chars: usize) -> Option<usize>;
 
-    fn rest(&self) -> &[u8];
+    fn rest(&self) -> &[InputChar];
 
-    fn eat(&mut self) -> Option<u8>;
+    fn eat(&mut self) -> Option<InputChar>;
 
     fn write(&mut self, bytes: usize);
 
-    fn peek(&self, n: usize) -> Option<u8> {
+    fn peek(&self, n: usize) -> Option<InputChar> {
         self.rest().get(n).copied()
     }
 

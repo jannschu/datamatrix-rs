@@ -467,7 +467,8 @@ fn decode_c40_like<'a>(
                             out.push(text);
                         }
                     }
-                    27 => return Err(DataDecodingError::NotImplemented("FNC1 in C40/Text")),
+                    // FNC1 in C40/Text: transmitted as ASCII 29 (like ASCII FNC1)
+                    27 => out.push(29),
                     30 => upper_shift = true,
                     _ => {
                         return Err(DataDecodingError::UnexpectedCharacter(

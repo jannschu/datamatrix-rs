@@ -14,12 +14,55 @@ use flagset::FlagSet;
 
 pub use crate::decodation::{DataDecodingError, decode_data, decode_str};
 pub use crate::encodation::{DataEncodingError, EncodationType};
-use crate::encodation::{GenericDataEncoder, planner::optimize};
+use crate::encodation::{GenericDataEncoder, InputChar, planner::optimize};
 
 use super::{SymbolList, SymbolSize};
 
 #[cfg(test)]
 use pretty_assertions::assert_eq;
+
+/// One piece of encoder input.
+///
+/// A Data Matrix can carry more than plain data bytes: control functions like
+/// `FNC1` have no data-byte representation and must be requested explicitly.
+/// A slice of segments describes such mixed input, e.g. for GS1 where `FNC1`
+/// separates variable-length element strings:
+///
+/// ```rust
+/// # use datamatrix::{DataMatrixBuilder, data::Segment};
+/// let code = DataMatrixBuilder::new().encode_segments(&[
+///     Segment::Data(b"01034531200000111719112510ABCD1234"),
+///     Segment::Fnc1,
+///     Segment::Data(b"2110"),
+/// ])?;
+/// # Ok::<(), datamatrix::data::DataEncodingError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Segment<'a> {
+    /// Raw data bytes (Latin-1 / printable ASCII), encoded as-is.
+    Data(&'a [u8]),
+    /// An `FNC1` symbol. In the first (or, after a Structured Append header,
+    /// fifth/sixth) position it marks the symbol as GS1/industry formatted;
+    /// elsewhere it is a field separator that decoders return as byte 29.
+    Fnc1,
+}
+
+/// Flatten a segment slice into the encoder's internal character stream.
+pub(crate) fn segments_to_input(segments: &[Segment]) -> Vec<InputChar> {
+    let mut input = Vec::new();
+    for segment in segments {
+        match segment {
+            Segment::Data(bytes) => input.extend(bytes.iter().map(|&b| InputChar::Byte(b))),
+            Segment::Fnc1 => input.push(InputChar::Fnc1),
+        }
+    }
+    input
+}
+
+/// Wrap plain data bytes as the encoder's internal character stream.
+pub(crate) fn bytes_to_input(data: &[u8]) -> Vec<InputChar> {
+    data.iter().map(|&b| InputChar::Byte(b)).collect()
+}
 
 /// Encode input to data codewords for Data Matrix.
 pub fn encode_data(
@@ -40,8 +83,30 @@ pub(crate) fn encode_data_internal(
     use_macros: bool,
     fnc1_start: bool,
 ) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
+    encode_input_internal(
+        &bytes_to_input(data),
+        symbol_list,
+        eci,
+        enabled_modes,
+        use_macros,
+        fnc1_start,
+    )
+}
+
+/// Encode a flattened [`InputChar`] stream to data codewords.
+///
+/// This is the shared core of [`encode_data`] (plain bytes) and the segment
+/// based entry points that can carry control characters like `FNC1`.
+pub(crate) fn encode_input_internal(
+    input: &[InputChar],
+    symbol_list: &SymbolList,
+    eci: Option<u32>,
+    enabled_modes: impl Into<FlagSet<EncodationType>>,
+    use_macros: bool,
+    fnc1_start: bool,
+) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {
     let mut encoder =
-        GenericDataEncoder::with_size(data, symbol_list, enabled_modes.into(), fnc1_start);
+        GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into(), fnc1_start);
     if use_macros {
         encoder.use_macro_if_possible();
     }
@@ -61,7 +126,19 @@ pub(crate) fn encode_data_unpadded_len(
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<usize> {
-    let mut encoder = GenericDataEncoder::with_size(data, symbol_list, enabled_modes.into(), false);
+    encode_input_unpadded_len(&bytes_to_input(data), symbol_list, enabled_modes)
+}
+
+/// Like [`encode_data_unpadded_len`] but for an already flattened input stream,
+/// so it can carry control characters like `FNC1`.
+#[cfg(test)]
+pub(crate) fn encode_input_unpadded_len(
+    input: &[InputChar],
+    symbol_list: &SymbolList,
+    enabled_modes: impl Into<FlagSet<EncodationType>>,
+) -> Option<usize> {
+    let mut encoder =
+        GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into(), false);
     encoder.unpadded_len().ok()
 }
 
@@ -92,7 +169,7 @@ pub fn encodation_plan(
     enabled_modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<Vec<(usize, EncodationType)>> {
     optimize(
-        data,
+        &bytes_to_input(data),
         0,
         EncodationType::Ascii,
         symbol_list,

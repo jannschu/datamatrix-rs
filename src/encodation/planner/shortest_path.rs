@@ -1,7 +1,10 @@
 use flagset::FlagSet;
 
 use super::Plan;
-use crate::{encodation::encodation_type::EncodationType, symbol_size::SymbolList};
+use crate::{
+    encodation::{InputChar, encodation_type::EncodationType},
+    symbol_size::SymbolList,
+};
 
 use super::generic::GenericPlan;
 
@@ -22,7 +25,7 @@ use pretty_assertions::assert_eq;
 /// - `symbol_list` is the set of symbol sizes the result may use.
 /// - `enabled_modes` restricts which encodation modes the plan may switch to.
 pub(crate) fn optimize(
-    data: &[u8],
+    data: &[InputChar],
     written: usize,
     mode: EncodationType,
     symbol_list: &SymbolList,
@@ -46,7 +49,7 @@ pub(crate) fn optimize(
 /// see the consistency proptests.
 #[cfg(test)]
 pub(crate) fn optimize_cost(
-    data: &[u8],
+    data: &[InputChar],
     written: usize,
     mode: EncodationType,
     symbol_list: &SymbolList,
@@ -59,7 +62,7 @@ pub(crate) fn optimize_cost(
 /// Run the shortest-path search and return the winning plan (before its
 /// `switches` are finalised for the encoder).
 fn optimize_plan<'a>(
-    data: &'a [u8],
+    data: &'a [InputChar],
     written: usize,
     mode: EncodationType,
     symbol_list: &'a SymbolList,
@@ -189,12 +192,13 @@ fn remove_hopeless_cases(list: &mut Vec<GenericPlan>) {
 #[test]
 fn test_hopeless_remove_duplicates() {
     let symbols = crate::SymbolList::default();
-    let mut a = GenericPlan::for_mode(EncodationType::Ascii, &[1, 2, 3], 0, &symbols);
+    let (d123, acd) = (super::input(&[1, 2, 3]), super::input(b"ACD"));
+    let mut a = GenericPlan::for_mode(EncodationType::Ascii, &d123, 0, &symbols);
     a.step(); // cost = 1
-    let mut b = GenericPlan::for_mode(EncodationType::C40, b"ACD", 0, &symbols);
+    let mut b = GenericPlan::for_mode(EncodationType::C40, &acd, 0, &symbols);
     b.step();
     b.step(); // cost = 4/3
-    let mut c = GenericPlan::for_mode(EncodationType::X12, b"ACD", 0, &symbols);
+    let mut c = GenericPlan::for_mode(EncodationType::X12, &acd, 0, &symbols);
     c.step();
     c.step(); // cost = 4/3
     let mut list = vec![a.clone(), b.clone(), c.clone()];
@@ -205,8 +209,9 @@ fn test_hopeless_remove_duplicates() {
 #[test]
 fn test_hopeless_remove_1() {
     let symbols = crate::SymbolList::default();
-    let a = GenericPlan::for_mode(EncodationType::Ascii, &[1, 2, 3], 0, &symbols);
-    let mut b = GenericPlan::for_mode(EncodationType::C40, b"ACD", 0, &symbols);
+    let (d123, acd) = (super::input(&[1, 2, 3]), super::input(b"ACD"));
+    let a = GenericPlan::for_mode(EncodationType::Ascii, &d123, 0, &symbols);
+    let mut b = GenericPlan::for_mode(EncodationType::C40, &acd, 0, &symbols);
     b.step();
     b.step();
     b.step();
@@ -218,10 +223,11 @@ fn test_hopeless_remove_1() {
 #[test]
 fn test_hopeless_remove_2() {
     let symbols = SymbolList::default();
-    let mut a = GenericPlan::for_mode(EncodationType::Ascii, &[1, 2, 3], 0, &symbols);
+    let (d123, abc) = (super::input(&[1, 2, 3]), super::input(b"ABCDEFGH"));
+    let mut a = GenericPlan::for_mode(EncodationType::Ascii, &d123, 0, &symbols);
     a.step();
     a.step();
-    let mut c = GenericPlan::for_mode(EncodationType::C40, b"ABCDEFGH", 0, &symbols);
+    let mut c = GenericPlan::for_mode(EncodationType::C40, &abc, 0, &symbols);
     c.step(); // not a boundary, will not compare, so kept
     let mut list = vec![a.clone(), c.clone()];
     remove_hopeless_cases(&mut list);
@@ -231,7 +237,7 @@ fn test_hopeless_remove_2() {
 #[test]
 fn test_ascii_case1() {
     let result = optimize(
-        b"ab*de",
+        &super::input(b"ab*de"),
         0,
         EncodationType::Ascii,
         &SymbolList::default(),
@@ -244,7 +250,7 @@ fn test_ascii_case1() {
 fn test_x12_case1() {
     // from b"ABC>ABC123>ABCDE", which should switches to X12 until end
     let result = optimize(
-        b"BCDE",
+        &super::input(b"BCDE"),
         0,
         EncodationType::X12,
         &SymbolList::default(),
@@ -256,7 +262,7 @@ fn test_x12_case1() {
 #[test]
 fn test_x12_case2() {
     let result = optimize(
-        b"CP0*",
+        &super::input(b"CP0*"),
         3,
         EncodationType::X12,
         &SymbolList::default(),
@@ -270,7 +276,7 @@ fn test_x12_case3() {
     // X12 Size: Latch + 3 * 2 + ascii(00) = 8
     // EDIFACT Size: Latch + 2 * 3 + UNLATCH + ascii(00) = 9
     let result = optimize(
-        b"*********00",
+        &super::input(b"*********00"),
         0,
         EncodationType::Ascii,
         &SymbolList::default(),
@@ -282,7 +288,7 @@ fn test_x12_case3() {
 #[test]
 fn test_edifact_case1() {
     let result = optimize(
-        b"XX",
+        &super::input(b"XX"),
         42,
         EncodationType::Edifact,
         &SymbolList::default(),
@@ -295,7 +301,7 @@ fn test_edifact_case1() {
 fn test_edifact_case2() {
     // Next char is not encodable for edifact
     let result = optimize(
-        &[140, 77, 37, 91, 75, 91, 89, 91],
+        &super::input(&[140, 77, 37, 91, 75, 91, 89, 91]),
         971,
         EncodationType::Edifact,
         &SymbolList::default(),
@@ -307,7 +313,7 @@ fn test_edifact_case2() {
 #[test]
 fn test_x12_case4() {
     let result = optimize(
-        b"AIMaimaimaim",
+        &super::input(b"AIMaimaimaim"),
         11,
         EncodationType::X12,
         &SymbolList::default(),

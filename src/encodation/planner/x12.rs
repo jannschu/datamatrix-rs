@@ -120,7 +120,8 @@ fn test_eod_case1() {
     use super::generic::Context;
 
     let symbols = crate::SymbolList::default();
-    let mut plan = X12Plan::new(Context::new(b"DEABCFG", &symbols));
+    let data = super::input(b"DEABCFG");
+    let mut plan = X12Plan::new(Context::new(&data, &symbols));
     for _ in 0..7 {
         assert!(plan.step().is_some());
     }
@@ -132,7 +133,8 @@ fn test_eod_case2() {
     use super::generic::Context;
 
     let symbols = crate::SymbolList::default();
-    let mut plan = X12Plan::new(Context::new(b"AIMAIMAIMAIMAI", &symbols));
+    let data = super::input(b"AIMAIMAIMAIMAI");
+    let mut plan = X12Plan::new(Context::new(&data, &symbols));
     for i in 0..12 {
         assert!(plan.step().is_some(), "char {}", i + 1);
     }
