@@ -74,6 +74,12 @@ impl<T: ContextInformation> Plan for AsciiPlan<T> {
                         self.cost += 2;
                         self.ctx.write(2);
                     }
+                    // ECI is the marker (241) plus 1-3 number codewords.
+                    InputChar::Eci(n) => {
+                        let len = crate::encodation::ascii::eci_len(n) as u32;
+                        self.cost += len;
+                        self.ctx.write(len as usize);
+                    }
                 }
             }
         }

@@ -72,6 +72,17 @@ pub fn decode_data(data: &[u8]) -> Result<Vec<u8>, DataDecodingError> {
     }
 }
 
+/// Like [`decode_data`] but also returns the `(position, eci)` spans instead of
+/// rejecting them, so round-trip tests can check mid-stream ECI.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn decode_data_with_eci(
+    data: &[u8],
+) -> Result<(Vec<u8>, Vec<(usize, u32)>), DataDecodingError> {
+    let parts = decode_parts(data, true)?;
+    Ok((parts.output, parts.eci_spans))
+}
+
 struct DecodedParts {
     output: Vec<u8>,
     eci_spans: Vec<(usize, u32)>,

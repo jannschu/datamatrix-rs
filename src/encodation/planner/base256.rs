@@ -58,9 +58,9 @@ impl<T: ContextInformation> Plan for Base256Plan<T> {
     fn step(&mut self) -> Option<StepResult> {
         let end = !self.ctx.has_more_characters();
         if !end {
-            // Base 256 cannot represent control characters like FNC1; force a
-            // mode switch by declaring this plan infeasible from here.
-            if self.ctx.peek(0).unwrap().is_fnc1() {
+            // Base 256 cannot represent control characters like FNC1 or ECI;
+            // force a mode switch by declaring this plan infeasible from here.
+            if self.ctx.peek(0).unwrap().byte().is_err() {
                 return None;
             }
             let _ = self.ctx.eat().unwrap();

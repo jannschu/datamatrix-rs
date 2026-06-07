@@ -45,18 +45,34 @@ pub enum Segment<'a> {
     /// fifth/sixth) position it marks the symbol as GS1/industry formatted;
     /// elsewhere it is a field separator that decoders return as byte 29.
     Fnc1,
+    /// Switch the [Extended Channel Interpretation](https://en.wikipedia.org/wiki/Extended_Channel_Interpretation)
+    /// from this point until the end of the data or the next `Eci`. The number
+    /// must be in `0..=999999`; larger values are rejected with
+    /// [`DataEncodingError::TooMuchOrIllegalData`].
+    Eci(u32),
 }
 
+/// The largest ECI number the symbology can encode (ISO/IEC 16022, 5.4).
+const MAX_ECI: u32 = 999999;
+
 /// Flatten a segment slice into the encoder's internal character stream.
-pub(crate) fn segments_to_input(segments: &[Segment]) -> Vec<InputChar> {
+///
+/// Fails if a [`Segment::Eci`] carries a number outside `0..=999999`.
+pub(crate) fn segments_to_input(
+    segments: &[Segment],
+) -> Result<Vec<InputChar>, crate::encodation::DataEncodingError> {
     let mut input = Vec::new();
     for segment in segments {
         match segment {
             Segment::Data(bytes) => input.extend(bytes.iter().map(|&b| InputChar::Byte(b))),
             Segment::Fnc1 => input.push(InputChar::Fnc1),
+            &Segment::Eci(n) if n <= MAX_ECI => input.push(InputChar::Eci(n)),
+            Segment::Eci(_) => {
+                return Err(crate::encodation::DataEncodingError::TooMuchOrIllegalData);
+            }
         }
     }
-    input
+    Ok(input)
 }
 
 /// Wrap plain data bytes as the encoder's internal character stream.

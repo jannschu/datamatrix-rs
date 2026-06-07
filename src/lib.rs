@@ -70,13 +70,13 @@
 //! is done and exposed in the API. All that is missing is a detector to extract a matrix of true and false values
 //! from an image. A general purpose detector is planned for the future, though.
 //!
-//! FNC1 can be placed anywhere in the input via [segments](DataMatrixBuilder::encode_segments),
-//! which covers GS1 Data Matrix (see also [encode_gs1](DataMatrix::encode_gs1)).
+//! FNC1 and ECI switches can be placed anywhere in the input via
+//! [segments](DataMatrixBuilder::encode_segments); FNC1 covers GS1 Data Matrix
+//! (see also [encode_gs1](DataMatrix::encode_gs1)).
 //!
-//! Other limitations: [limited ECI encoding](DataMatrix::encode_str) (no mid-stream ECI),
-//! no structured append, and no reader programming. The decoding output
-//! format specified in ISO/IEC 15424 is also not implemented (metadata, ECI, etc.), if you have a use case for this
-//! please open an issue.
+//! Other limitations: no structured append and no reader programming. The
+//! decoding output format specified in ISO/IEC 15424 is also not implemented
+//! (metadata, ECI, etc.), if you have a use case for this please open an issue.
 
 #![no_std]
 extern crate alloc;
@@ -375,7 +375,7 @@ impl DataMatrixBuilder {
         self,
         segments: &[data::Segment],
     ) -> Result<DataMatrix, DataEncodingError> {
-        let input = self.with_leading_fnc1(data::segments_to_input(segments));
+        let input = self.with_leading_fnc1(data::segments_to_input(segments)?);
         let (codewords, size) = data::encode_input_internal(
             &input,
             &self.symbol_list,
@@ -631,4 +631,54 @@ fn test_fnc1_falls_back_to_ascii_base() {
         .unwrap();
     let decoded = data::decode_data(code.data_codewords()).unwrap();
     assert_eq!(decoded, b"123\x1D");
+}
+
+#[test]
+fn test_eci_mid_stream() {
+    use data::Segment;
+    // An ECI switch in the middle of the data. It is emitted as codeword 241
+    // (plus the number) in ASCII, and a decoder reports it as a span at the
+    // data position it took effect, without contributing a data byte.
+    let code = DataMatrix::encode_segments(
+        &[Segment::Data(b"AB"), Segment::Eci(26), Segment::Data(b"CD")],
+        SymbolList::default(),
+    )
+    .unwrap();
+    assert!(
+        code.data_codewords()
+            .contains(&crate::encodation::ascii::ECI)
+    );
+    let (output, spans) = crate::decodation::decode_data_with_eci(code.data_codewords()).unwrap();
+    assert_eq!(output, b"ABCD");
+    assert_eq!(spans, alloc::vec![(2, 26)]);
+}
+
+#[test]
+fn test_eci_forces_switch_out_of_c40() {
+    use data::Segment;
+    // Unlike FNC1, ECI is not representable in C40/Text, so the planner must
+    // unlatch to ASCII for it even when C40 is favourable for the surrounding
+    // data.
+    let code = DataMatrixBuilder::new()
+        .with_encodation_types(EncodationType::C40 | EncodationType::Ascii)
+        .encode_segments(&[
+            Segment::Data(b"AAAAAA"),
+            Segment::Eci(7),
+            Segment::Data(b"BBBBBB"),
+        ])
+        .unwrap();
+    let (output, spans) = crate::decodation::decode_data_with_eci(code.data_codewords()).unwrap();
+    assert_eq!(output, b"AAAAAABBBBBB");
+    assert_eq!(spans, alloc::vec![(6, 7)]);
+}
+
+#[test]
+fn test_eci_out_of_range_is_rejected() {
+    use data::Segment;
+    // ECI numbers are limited to 0..=999999 (ISO/IEC 16022, 5.4).
+    let err = DataMatrix::encode_segments(
+        &[Segment::Data(b"A"), Segment::Eci(1_000_000)],
+        SymbolList::default(),
+    );
+    assert_eq!(err, Err(data::DataEncodingError::TooMuchOrIllegalData));
 }

@@ -1,3 +1,5 @@
+use arrayvec::ArrayVec;
+
 use super::{DataEncodingError, EncodingContext, InputChar};
 
 pub(crate) const LATCH_C40: u8 = 230;
@@ -10,6 +12,42 @@ pub(crate) const ECI: u8 = 241;
 pub(crate) const PAD: u8 = 129;
 
 pub(crate) const UPPER_SHIFT: u8 = 235;
+
+/// Encode an ECI number into its codewords, including the leading marker (241).
+///
+/// The result is 2 to 4 codewords. Panics for numbers above the spec's maximum
+/// of `999999`; callers exposing this to users must reject out-of-range values
+/// beforehand (see [`Segment::Eci`](crate::data::Segment)).
+pub(crate) fn eci_codewords(mut c: u32) -> ArrayVec<u8, 4> {
+    let mut out = ArrayVec::new();
+    out.push(ECI);
+    match c {
+        0..=126 => out.push(c as u8 + 1),
+        127..=16382 => {
+            c -= 127;
+            out.push((c / 254 + 128) as u8);
+            out.push((c % 254 + 1) as u8);
+        }
+        16383..=999999 => {
+            c -= 16383;
+            out.push((c / 64516 + 192) as u8);
+            out.push(((c / 254) % 254 + 1) as u8);
+            out.push((c % 254 + 1) as u8);
+        }
+        _ => panic!("illegal ECI code, bigger than 999999"),
+    }
+    out
+}
+
+/// Number of codewords [`eci_codewords`] produces for `c` (2 to 4).
+pub(super) fn eci_len(c: u32) -> usize {
+    match c {
+        0..=126 => 2,
+        127..=16382 => 3,
+        16383..=999999 => 4,
+        _ => panic!("illegal ECI code, bigger than 999999"),
+    }
+}
 
 pub(super) fn two_digits_coming(rest: &[InputChar]) -> bool {
     match rest {
@@ -34,6 +72,11 @@ pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncoding
         match ctx.eat() {
             None => return Ok(()),
             Some(InputChar::Fnc1) => ctx.push(FNC1),
+            Some(InputChar::Eci(n)) => {
+                for cw in eci_codewords(n) {
+                    ctx.push(cw);
+                }
+            }
             Some(InputChar::Byte(ch @ 0..=127)) => ctx.push(ch + 1),
             Some(InputChar::Byte(ch @ 128..=255)) => {
                 ctx.push(UPPER_SHIFT);
@@ -58,6 +101,7 @@ pub(super) fn encoding_size(mut rest: &[InputChar]) -> usize {
                 // FNC1 is a single codeword, like a low-ASCII byte
                 InputChar::Fnc1 | InputChar::Byte(0..=127) => count += 1,
                 InputChar::Byte(128..=255) => count += 2,
+                InputChar::Eci(n) => count += eci_len(*n),
             }
         } else {
             break;

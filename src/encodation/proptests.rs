@@ -81,15 +81,52 @@ fn input_with_fnc1_strategy() -> impl Strategy<Value = Vec<InputChar>> {
     })
 }
 
-/// Decoded byte each input character is expected to produce (FNC1 -> 29).
+/// Decoded byte each input character is expected to produce (FNC1 -> 29, ECI
+/// contributes no data byte).
 fn expected_decoding(input: &[InputChar]) -> Vec<u8> {
     input
         .iter()
-        .map(|c| match c {
-            InputChar::Byte(b) => *b,
-            InputChar::Fnc1 => 29,
+        .filter_map(|c| match c {
+            InputChar::Byte(b) => Some(*b),
+            InputChar::Fnc1 => Some(29),
+            InputChar::Eci(_) => None,
         })
         .collect()
+}
+
+/// Like [`data_strategy`] but with mid-stream `ECI` switches interspersed.
+///
+/// ECI carries a number in `0..=999999`; the decoder reports it as a
+/// `(data position, number)` span rather than a data byte.
+fn input_with_eci_strategy() -> impl Strategy<Value = Vec<InputChar>> {
+    (
+        data_strategy(),
+        any::<u64>(),
+        proptest::collection::vec(0u32..=999999, 64),
+    )
+        .prop_map(|(bytes, mask, ecis)| {
+            let mut out = Vec::new();
+            for (i, &b) in bytes.iter().enumerate() {
+                if mask & (1 << (i % 64)) != 0 {
+                    out.push(InputChar::Eci(ecis[i % 64]));
+                }
+                out.push(InputChar::Byte(b));
+            }
+            out
+        })
+}
+
+/// The `(data position, number)` ECI spans the decoder is expected to report.
+fn expected_eci_spans(input: &[InputChar]) -> Vec<(usize, u32)> {
+    let mut spans = Vec::new();
+    let mut pos = 0;
+    for c in input {
+        match c {
+            InputChar::Byte(_) | InputChar::Fnc1 => pos += 1,
+            InputChar::Eci(n) => spans.push((pos, *n)),
+        }
+    }
+    spans
 }
 
 /// Symbol lists with different shapes, including single fixed sizes whose tight
@@ -200,6 +237,42 @@ proptest! {
             let decoded = decode_data(&codewords);
             prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);
             prop_assert_eq!(decoded.unwrap(), expected_decoding(&input));
+        }
+    }
+
+    /// The planner/encoder consistency invariant must also hold for input that
+    /// contains mid-stream ECI switches (encodable only from ASCII, so they
+    /// force the planner to unlatch out of every other mode).
+    #[test]
+    fn planner_cost_matches_encoder_length_with_eci(
+        input in input_with_eci_strategy(),
+        mask in any::<u8>(),
+        symbols in symbols_strategy(),
+    ) {
+        let modes = modes_from_mask(mask);
+        if let Some(actual) = encode_input_unpadded_len(&input, &symbols, modes) {
+            let predicted = optimize_cost(&input, 0, EncodationType::Ascii, &symbols, modes);
+            prop_assert_eq!(
+                predicted, Some(actual),
+                "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
+                predicted, actual, input, modes,
+            );
+        }
+    }
+
+    /// Encoding ECI-bearing input and decoding returns the data bytes plus the
+    /// ECI switches as `(position, number)` spans.
+    #[test]
+    fn round_trip_with_eci(input in input_with_eci_strategy(), mask in any::<u8>()) {
+        let modes = modes_from_mask(mask);
+        if let Ok((codewords, _)) =
+            encode_input_internal(&input, &SymbolList::default(), None, modes, false)
+        {
+            let decoded = crate::decodation::decode_data_with_eci(&codewords);
+            prop_assert!(decoded.is_ok(), "decode failed: {:?} for input {:?}", decoded, input);
+            let (output, spans) = decoded.unwrap();
+            prop_assert_eq!(output, expected_decoding(&input));
+            prop_assert_eq!(spans, expected_eci_spans(&input));
         }
     }
 }

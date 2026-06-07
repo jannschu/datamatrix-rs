@@ -161,6 +161,11 @@ impl<T: ContextInformation, U: CharsetInfo> Plan for C40LikePlan<T, U> {
     }
 
     fn step(&mut self) -> Option<StepResult> {
+        // ECI cannot be encoded in C40/Text; declare the plan infeasible so the
+        // optimizer switches to ASCII before it (mirrors Base256's refusal).
+        if self.ctx.peek(0).is_some_and(|c| c.is_eci()) {
+            return None;
+        }
         // compute optimal chars, only do this when we are at a boundary and if not
         // already done
         if self.values == 0 && self.unbeatable_reads == 0 {

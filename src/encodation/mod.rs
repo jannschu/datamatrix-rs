@@ -48,8 +48,9 @@ pub enum DataEncodingError {
 /// A single input character for the encoder.
 ///
 /// Ordinary data is a [`Byte`](InputChar::Byte). Control functions like `FNC1`
-/// have no data byte representation, hence the dedicated variants. This is the
-/// internal counterpart of the public [`Segment`](crate::data::Segment) input.
+/// and `ECI` have no data byte representation, hence the dedicated variants.
+/// This is the internal counterpart of the public
+/// [`Segment`](crate::data::Segment) input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputChar {
     /// A Latin-1 data byte.
@@ -57,6 +58,10 @@ pub(crate) enum InputChar {
     /// An `FNC1` symbol (GS1 / industry identifier when leading, otherwise a
     /// field separator that decoders return as byte 29).
     Fnc1,
+    /// An Extended Channel Interpretation switch (`0..=999999`). Only encodable
+    /// from ASCII (codeword 241 + number); every other scheme must unlatch
+    /// first.
+    Eci(u32),
 }
 
 impl InputChar {
@@ -71,13 +76,13 @@ impl InputChar {
     pub(crate) fn byte(self) -> Result<u8, DataEncodingError> {
         match self {
             InputChar::Byte(b) => Ok(b),
-            InputChar::Fnc1 => Err(DataEncodingError::TooMuchOrIllegalData),
+            InputChar::Fnc1 | InputChar::Eci(_) => Err(DataEncodingError::TooMuchOrIllegalData),
         }
     }
 
     #[inline]
-    pub(crate) fn is_fnc1(self) -> bool {
-        matches!(self, InputChar::Fnc1)
+    pub(crate) fn is_eci(self) -> bool {
+        matches!(self, InputChar::Eci(_))
     }
 
     #[inline]
@@ -269,23 +274,8 @@ impl<'a> GenericDataEncoder<'a> {
         }
     }
 
-    pub fn write_eci(&mut self, mut c: u32) {
-        self.codewords.push(ascii::ECI);
-        match c {
-            0..=126 => self.codewords.push(c as u8 + 1),
-            127..=16382 => {
-                c -= 127;
-                self.codewords.push((c / 254 + 128) as u8);
-                self.codewords.push((c % 254 + 1) as u8);
-            }
-            16383..=999999 => {
-                c -= 16383;
-                self.codewords.push((c / 64516 + 192) as u8);
-                self.codewords.push(((c / 254) % 254 + 1) as u8);
-                self.codewords.push((c % 254 + 1) as u8);
-            }
-            _ => panic!("illegal ECI code, bigger than 999999"),
-        }
+    pub fn write_eci(&mut self, c: u32) {
+        self.codewords.extend(ascii::eci_codewords(c));
     }
 
     pub fn codewords(&mut self) -> Result<(Vec<u8>, SymbolSize), DataEncodingError> {

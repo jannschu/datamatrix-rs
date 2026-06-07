@@ -58,6 +58,9 @@ pub(super) fn val_size(ch: InputChar) -> u8 {
         // FNC1 is encoded as Shift 2 + value, like a two-value punctuation char
         InputChar::Fnc1 => 2,
         InputChar::Byte(b) => val_size_byte(b),
+        // ECI is not encodable in C40/Text; the planner refuses it before this
+        // is reached (see `planner::c40`). The arm keeps the match exhaustive.
+        InputChar::Eci(_) => 0,
     }
 }
 
@@ -165,6 +168,12 @@ where
     let mut buf = ArrayVec::new();
     let mut last_ch = InputChar::Byte(0);
     while let Some(ch) = ctx.eat() {
+        // ECI is not encodable in C40/Text; the planner schedules an unlatch to
+        // ASCII before it, so this should be unreachable. Fail instead of
+        // panicking if a planner bug ever lets one through.
+        if ch.is_eci() {
+            return Err(DataEncodingError::TooMuchOrIllegalData);
+        }
         // buf empty and only two digits remain?
         if buf.is_empty()
             && ch.is_ascii_digit()
@@ -206,6 +215,8 @@ where
             buf.push(UPPER_SHIFT);
             low_ascii_write(buf, ch - 128);
         }
+        // Unreachable: `encode_generic` rejects ECI before buffering it.
+        InputChar::Eci(_) => {}
     };
     buf.len() - len_before
 }
