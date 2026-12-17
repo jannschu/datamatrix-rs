@@ -31,32 +31,40 @@ fn write4<T: EncodingContext>(ctx: &mut T, s: &ArrayVec<u8, 4>) {
     }
 }
 
+/// Encode the rest of the data with ASCII, without UNLATCH, if possible.
+///
+/// The standard allows this if there are <= 2 words of space left in the symbol
+/// and we can encode the rest with ASCII in this space. The rest are the buffered
+/// `symbols` and the characters not read yet.
+fn try_ascii_end<T: EncodingContext>(ctx: &mut T, symbols: &ArrayVec<u8, 4>) -> bool {
+    if symbols.len() + ctx.characters_left() > 4 {
+        return false;
+    }
+    let rest: ArrayVec<InputChar, 4> = symbols
+        .iter()
+        .map(|&b| InputChar::Byte(b))
+        .chain(ctx.rest().iter().copied())
+        .collect();
+    let ascii_size = ascii::encoding_size(&rest);
+    if ascii_size > 2 {
+        return false;
+    }
+    match ctx.symbol_size_left(ascii_size) {
+        Some(space) if space + ascii_size <= 2 => {
+            ctx.backup(symbols.len());
+            ctx.set_ascii_until_end();
+            true
+        }
+        _ => false,
+    }
+}
+
 fn handle_end<T: EncodingContext>(
     ctx: &mut T,
     mut symbols: ArrayVec<u8, 4>,
 ) -> Result<(), DataEncodingError> {
-    // check case "encoding with <= 2 ASCII, no UNLATCH"
-    let rest_chars = symbols.len() + ctx.characters_left();
-    if rest_chars <= 4 {
-        // The standard allows ASCII encoding without UNLATCH if there
-        // are <= 2 words of space left in the symbol and
-        // we can encode the rest with ASCII in this space.
-        let rest: ArrayVec<InputChar, 4> = symbols
-            .iter()
-            .map(|&b| InputChar::Byte(b))
-            .chain(ctx.rest().iter().copied())
-            .collect();
-        let ascii_size = ascii::encoding_size(&rest);
-        if ascii_size <= 2 {
-            match ctx.symbol_size_left(ascii_size).map(|x| x + ascii_size) {
-                Some(space) if space <= 2 && ascii_size <= space => {
-                    ctx.backup(symbols.len());
-                    ctx.set_ascii_until_end();
-                    return Ok(());
-                }
-                _ => (),
-            }
-        }
+    if try_ascii_end(ctx, &symbols) {
+        return Ok(());
     }
     if symbols.is_empty() {
         if !ctx.has_more_characters() {
@@ -97,8 +105,13 @@ fn handle_end<T: EncodingContext>(
 
 pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
     let mut symbols = ArrayVec::<u8, 4>::new();
-    while let Some(ch) = ctx.eat() {
-        symbols.push(ch.byte()?);
+    while ctx.has_more_characters() {
+        // Like the planner, check this before we read a group. The rest can have
+        // control characters, which only ASCII can encode, or four digits.
+        if symbols.is_empty() && try_ascii_end(ctx, &symbols) {
+            return Ok(());
+        }
+        symbols.push(ctx.eat().unwrap().byte()?);
 
         if symbols.len() == 4 {
             write4(ctx, &symbols);

@@ -535,6 +535,17 @@ fn test_hello_world() {
 }
 
 #[test]
+fn test_edifact_four_digits_at_end() {
+    // The digits fill the last two codewords of the symbol in ASCII.
+    let words = enc_mode(
+        b"                    0000",
+        EncodationType::Ascii | EncodationType::Edifact,
+    );
+    assert_eq!(words.len(), 18);
+    assert_eq!(words[16..], [130, 130]);
+}
+
+#[test]
 fn test_edifact_short() {
     assert_eq!(enc(b"CR%X-----"), vec![240, 13, 41, 88, 182, 219, 109, 46]);
 }

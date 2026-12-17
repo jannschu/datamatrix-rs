@@ -622,6 +622,29 @@ fn test_fnc1_forces_switch_out_of_edifact() {
 }
 
 #[test]
+fn test_control_character_in_edifact_ascii_end() {
+    use data::Segment;
+    // The rest after EDIFACT fits into the last two codewords in ASCII.
+    let code = DataMatrix::encode_segments(
+        &[Segment::Data(b"AAAAAAAA"), Segment::Fnc1],
+        SymbolList::default(),
+    )
+    .unwrap();
+    assert_eq!(code.size, SymbolSize::Square14);
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"AAAAAAAA\x1D");
+
+    let code = DataMatrix::encode_segments(
+        &[Segment::Data(b"AAAAAAAAA"), Segment::Eci(26)],
+        SymbolList::default(),
+    )
+    .unwrap();
+    let (output, spans) = crate::decodation::decode_data_with_eci(code.data_codewords()).unwrap();
+    assert_eq!(output, b"AAAAAAAAA");
+    assert_eq!(spans, alloc::vec![(9, 26)]);
+}
+
+#[test]
 fn test_leading_fnc1_is_first_codeword_even_in_tie() {
     use data::Segment;
     // A leading FNC1 must always be codeword 232 (the GS1 indicator). With a
