@@ -39,7 +39,11 @@ fn convert_chunk(bytes: &[u8], eci: u32, out: &mut String) -> Result<(), DataDec
 }
 
 #[cfg(feature = "extended_eci")]
-fn convert_chunk_extended(bytes: &[u8], eci: u32, out: &mut str) -> Result<(), DataDecodingError> {
+fn convert_chunk_extended(
+    bytes: &[u8],
+    eci: u32,
+    out: &mut String,
+) -> Result<(), DataDecodingError> {
     use encoding_rs::*;
 
     let encoder = match eci {
@@ -80,7 +84,7 @@ fn convert_chunk_extended(bytes: &[u8], eci: u32, out: &mut str) -> Result<(), D
 fn convert_chunk_extended(
     _bytes: &[u8],
     eci: u32,
-    _out: &mut str,
+    _out: &mut String,
 ) -> Result<(), DataDecodingError> {
     match eci {
         0..=13 | 15..=18 | 20..=30 => Err(DataDecodingError::NotImplemented(
@@ -141,4 +145,13 @@ fn decode_iso_8859_9(bytes: &[u8], out: &mut String) -> Result<(), DataDecodingE
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "extended_eci")]
+#[test]
+fn test_extended_charsets() {
+    // ISO 8859-5, Shift JIS, UTF-16BE
+    assert_eq!(convert(&[0xBC, 0xD8], &[(0, 7)]).unwrap(), "Ми");
+    assert_eq!(convert(&[0x93, 0xFA], &[(0, 20)]).unwrap(), "日");
+    assert_eq!(convert(&[0x20, 0xAC], &[(0, 25)]).unwrap(), "€");
 }

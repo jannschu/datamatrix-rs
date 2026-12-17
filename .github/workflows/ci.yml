@@ -16,7 +16,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy --all
+        run: cargo clippy --all --all-targets -- -Dwarnings
+      - name: Clippy with all features
+        run: cargo clippy --all --all-targets --all-features -- -Dwarnings
 
   format:
     name: Code format
@@ -39,7 +41,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check rustdoc
-        run: cargo doc --no-deps --document-private-items
+        run: cargo doc --no-deps --document-private-items --all-features
 
   unit-test:
     name: Unit tests
@@ -50,6 +52,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
+      - run: cargo test --all-features
 
   semantic-versioning:
     name: Check semantic versioning

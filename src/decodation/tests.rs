@@ -21,8 +21,8 @@ fn forth_and_back(data: &[u8]) -> Option<SymbolSize> {
         assert!(
             decoded.is_ok(),
             "err: {:?}, encoded: {:?}",
-            &decoded,
-            &encoded
+            decoded,
+            encoded
         );
         assert_eq!(data, &decoded.unwrap(), "encoded: {:?}", &encoded);
         // println!("encoded: {:?}", &encoded);
