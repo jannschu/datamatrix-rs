@@ -160,6 +160,8 @@ impl SymbolList {
                     // findest smallest symbol size to hold data with base256
                     s.capacity().min >= input_len
                 })
+                // the data can still fit with a better encoding
+                .or_else(|| self.symbols.iter().last())
                 .map(SymbolSize::num_data_codewords)
         }
     }

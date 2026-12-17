@@ -511,6 +511,18 @@ fn test_too_much_data() {
     assert_eq!(result, Err(DataEncodingError::TooMuchOrIllegalData));
 }
 
+#[test]
+fn test_more_characters_than_codewords() {
+    // the largest symbol has 1558 codewords, which is enough for 3116 digits
+    for len in [1555, 1556, 1559, 3116] {
+        let data = alloc::vec![b'7'; len];
+        let code = DataMatrix::encode(&data, SymbolList::default()).unwrap();
+        assert_eq!(data::decode_data(code.data_codewords()).unwrap(), data);
+    }
+    let result = DataMatrix::encode(&[b'7'; 3117], SymbolList::default());
+    assert_eq!(result, Err(DataEncodingError::TooMuchOrIllegalData));
+}
+
 #[cfg(test)]
 mod test {
     use crate::placement::MatrixMap;
