@@ -77,7 +77,7 @@ fn chien_search<T: Into<GF> + Copy>(c: &[T]) -> Vec<GF> {
 /// The matrix must be square.
 ///
 /// Returns true if a solution was found.
-#[allow(unused)]
+#[cfg(test)]
 fn solve(mat: &mut [GF], b: &mut [GF], row_stride: usize) -> bool {
     let n = b.len();
     let c = |i: usize, j: usize| i * row_stride + j;

@@ -9,6 +9,8 @@ use alloc::{vec, vec::Vec};
 
 #[cfg(test)]
 use pretty_assertions::assert_eq;
+#[cfg(test)]
+use proptest::prelude::*;
 
 /// Decode the Reed-Solomon code using a syndrome based decoder.
 ///
@@ -342,7 +344,7 @@ fn find_error_values_bp(x_loc: &mut [GF], _lambda: &[GF], syn: &mut [GF]) {
 }
 
 /// The Berlekamp-Massey (BM) algorithm for finding error locations.
-#[allow(unused)]
+#[cfg(test)]
 fn find_inv_error_locations_bm(syn: &[GF]) -> Result<Vec<GF>, ErrorDecodingError> {
     let mut len_lfsr = 0; // current length of the LFSR
     let mut cur = vec![GF(1)]; // current connection polynomial
@@ -391,7 +393,7 @@ fn find_inv_error_locations_bm(syn: &[GF]) -> Result<Vec<GF>, ErrorDecodingError
 
 /// Solve the syndrome matrix equation for v,v-1,...1 using a
 /// LU decomposition.
-#[allow(unused)]
+#[cfg(test)]
 fn find_inv_error_locations_lu(syndomes: &[GF]) -> Result<Vec<GF>, ErrorDecodingError> {
     let v = syndomes.len() / 2;
 
@@ -433,7 +435,7 @@ fn find_inv_error_locations_lu(syndomes: &[GF]) -> Result<Vec<GF>, ErrorDecoding
 /// - `inv_x_locs` is the list the inverses of the error locations,
 /// - `lambda` is the list of coefficients for the error locator polynomial (starting with highest)
 /// - `syn` are the syndromes
-#[allow(unused)]
+#[cfg(test)]
 fn find_error_values_forney(inv_x_locs: &mut [GF], lambda: &[GF], syn: &mut [GF]) {
     let n = syn.len();
     // compute Lambda(x) * S(x) mod x^n
@@ -598,4 +600,41 @@ fn test_recovery4() {
     received[5] = 50;
     decode(&mut received, SymbolSize::Square20).unwrap();
     assert_eq!(&data, &received);
+}
+
+#[cfg(test)]
+proptest! {
+    /// All algorithms must correct the errors, up to the limit of the code.
+    #[test]
+    fn algorithms_correct_errors(
+        mut codewords in proptest::collection::vec(any::<u8>(), 22),
+        errors in proptest::collection::btree_map(0usize..40, 1u8..=255, 0..=9),
+    ) {
+        // Square20 has one block with 22 data and 18 error codewords, so it can
+        // correct up to 9 errors.
+        let size = SymbolSize::Square20;
+        let (num_data, num_ecc) = (22, 18);
+        codewords.extend(crate::errorcode::encode_error(&codewords, size));
+        let mut received = codewords.clone();
+        for (idx, err) in errors {
+            received[idx] ^= err;
+        }
+
+        type Locator = fn(&[GF]) -> Result<Vec<GF>, ErrorDecodingError>;
+        type ValueFinder = fn(&mut [GF], &[GF], &mut [GF]);
+        let locators: [Locator; 3] = [
+            find_inv_error_locations_levinson_durbin,
+            find_inv_error_locations_bm,
+            find_inv_error_locations_lu,
+        ];
+        let value_finders: [ValueFinder; 2] = [find_error_values_bp, find_error_values_forney];
+        for locator in locators {
+            for value_finder in value_finders {
+                let mut corrected = received.clone();
+                let (data, error) = corrected.split_at_mut(num_data);
+                decode_gen(data, error, 1, num_ecc, locator, value_finder).unwrap();
+                prop_assert_eq!(&corrected, &codewords);
+            }
+        }
+    }
 }

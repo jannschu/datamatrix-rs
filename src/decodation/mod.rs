@@ -86,8 +86,6 @@ pub(crate) fn decode_data_with_eci(
 struct DecodedParts {
     output: Vec<u8>,
     eci_spans: Vec<(usize, u32)>,
-    #[allow(unused)]
-    fnc1: bool,
 }
 
 fn decode_parts(data: &[u8], raw: bool) -> Result<DecodedParts, DataDecodingError> {
@@ -115,8 +113,7 @@ fn decode_parts(data: &[u8], raw: bool) -> Result<DecodedParts, DataDecodingErro
         ecis.push((out.len(), 0));
     }
 
-    let fnc1 = data.peek(0) == Some(ascii::FNC1);
-    if fnc1 {
+    if data.peek(0) == Some(ascii::FNC1) {
         let _ = data.eat().unwrap();
     }
 
@@ -143,7 +140,6 @@ fn decode_parts(data: &[u8], raw: bool) -> Result<DecodedParts, DataDecodingErro
     Ok(DecodedParts {
         output: out,
         eci_spans: ecis,
-        fnc1,
     })
 }
 

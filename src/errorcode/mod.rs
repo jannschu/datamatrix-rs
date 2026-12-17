@@ -31,8 +31,9 @@
 //! is used to determine the error values. It was faster than Forney's algorithm
 //! and also faster than a naive LU decomposition in our tests.
 //!
-//! The other possibilities mentionend for step 2 and 4
-//! are still in the source code in case someone is interested in them.
+//! The other possibilities mentioned for step 2 and 4 are still in the source
+//! code. They are only compiled for tests, which compare them to the algorithms
+//! in use.
 mod decoding;
 mod galois;
 
