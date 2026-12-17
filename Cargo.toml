@@ -3,6 +3,7 @@ name = "datamatrix"
 version = "0.3.3"
 authors = ["Jannik Schürg <jannik.schuerg+crates@posteo.de>"]
 edition = "2024"
+rust-version = "1.88"
 readme = "README.md"
 license = "Apache-2.0 OR MIT"
 description = "Data Matrix (ECC 200) decoding and encoding with an optimizing encoder"

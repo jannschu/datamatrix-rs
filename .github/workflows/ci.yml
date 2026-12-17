@@ -54,6 +54,16 @@ jobs:
       - run: cargo test
       - run: cargo test --all-features
 
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.88.0 # keep in sync with Cargo.toml
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --lib --all-features
+
   semantic-versioning:
     name: Check semantic versioning
     runs-on: ubuntu-latest
