@@ -112,8 +112,10 @@ const ISO_8859_11: [char; 88] = [
 fn decode_iso_8859_11(bytes: &[u8], out: &mut String) -> Result<(), DataDecodingError> {
     for ch in bytes.iter().copied() {
         match ch {
-            0x20..=0x7E => out.push(ch as char),
-            0xA0..=251 => out.push(ISO_8859_11[(ch - 128) as usize]),
+            0..=0x7F => out.push(ch as char),
+            0xA0..=0xDA => out.push(ISO_8859_11[(ch - 0xA0) as usize]),
+            // 0xDB to 0xDE are not assigned and not in the table
+            0xDF..=0xFB => out.push(ISO_8859_11[(ch - 0xA0 - 4) as usize]),
             _ => return Err(DataDecodingError::CharsetError),
         }
     }
@@ -139,8 +141,8 @@ const ISO_8859_9: [char; 96] = [
 fn decode_iso_8859_9(bytes: &[u8], out: &mut String) -> Result<(), DataDecodingError> {
     for ch in bytes.iter().copied() {
         match ch {
-            0x20..=0x7E => out.push(ch as char),
-            0xA0..=255 => out.push(ISO_8859_9[(ch - 128) as usize]),
+            0..=0x7F => out.push(ch as char),
+            0xA0..=0xFF => out.push(ISO_8859_9[(ch - 0xA0) as usize]),
             _ => return Err(DataDecodingError::CharsetError),
         }
     }
@@ -154,4 +156,38 @@ fn test_extended_charsets() {
     assert_eq!(convert(&[0xBC, 0xD8], &[(0, 7)]).unwrap(), "Ми");
     assert_eq!(convert(&[0x93, 0xFA], &[(0, 20)]).unwrap(), "日");
     assert_eq!(convert(&[0x20, 0xAC], &[(0, 25)]).unwrap(), "€");
+}
+
+#[test]
+fn test_iso_8859_9() {
+    let raw = [0xA0, 0xC7, 0xD0, 0xDD, 0xFE, 0xFF];
+    assert_eq!(convert(&raw, &[(0, 11)]).unwrap(), "\u{A0}ÇĞİşÿ");
+}
+
+#[test]
+fn test_iso_8859_11() {
+    // includes both sides of the gap from 0xDB to 0xDE
+    let raw = [0xA0, 0xA1, 0xDA, 0xDF, 0xFB];
+    assert_eq!(
+        convert(&raw, &[(0, 13)]).unwrap(),
+        "\u{A0}\u{0E01}\u{0E3A}\u{0E3F}\u{0E5B}"
+    );
+    for unassigned in [0xDB, 0xDE, 0xFC, 0xFF] {
+        assert!(convert(&[unassigned], &[(0, 13)]).is_err());
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #[test]
+    fn convert_never_panics(eci in 0u32..40, raw in proptest::collection::vec(0u8.., 0..20)) {
+        let _ = convert(&raw, &[(0, eci)]);
+    }
+}
+
+#[test]
+fn test_control_characters() {
+    for eci in [0, 3, 11, 13, ECI_UTF8, 27] {
+        assert_eq!(convert(b"a\n\x1D\x7F", &[(0, eci)]).unwrap(), "a\n\x1D\x7F");
+    }
 }
