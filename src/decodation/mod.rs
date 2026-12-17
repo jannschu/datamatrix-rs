@@ -22,6 +22,7 @@ pub(crate) use eci::ECI_UTF8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Error when decoding the data part.
+#[non_exhaustive]
 pub enum DataDecodingError {
     UnexpectedCharacter(&'static str, u8),
     NotImplemented(&'static str),
@@ -30,6 +31,22 @@ pub enum DataDecodingError {
     /// An ECI code is not supported in raw data decoding
     ECICode,
 }
+
+impl core::fmt::Display for DataDecodingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::UnexpectedCharacter(context, ch) => {
+                write!(f, "unexpected codeword or value {ch}: {context}")
+            }
+            Self::NotImplemented(feature) => write!(f, "not implemented: {feature}"),
+            Self::UnexpectedEnd => f.write_str("unexpected end of the data"),
+            Self::CharsetError => f.write_str("the data is not valid in its character set"),
+            Self::ECICode => f.write_str("ECI is not supported when decoding to bytes"),
+        }
+    }
+}
+
+impl core::error::Error for DataDecodingError {}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Reader<'a>(&'a [u8], usize);

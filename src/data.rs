@@ -38,6 +38,7 @@ use pretty_assertions::assert_eq;
 /// # Ok::<(), datamatrix::data::DataEncodingError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Segment<'a> {
     /// Raw data bytes (Latin-1 / printable ASCII), encoded as-is.
     Data(&'a [u8]),

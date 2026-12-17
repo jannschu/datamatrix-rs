@@ -91,6 +91,7 @@ mod symbol_size;
 
 pub mod data;
 
+pub use data::Segment;
 pub use encodation::EncodationType;
 pub use symbol_size::{SymbolList, SymbolSize};
 
@@ -114,6 +115,7 @@ pub struct DataMatrix {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Errors when decoding a Data Matrix.
+#[non_exhaustive]
 pub enum DecodingError {
     /// Signals that the pixels could not be mapped to a [symbol size](SymbolSize),
     /// either because no symbol with matching dimensions was found or because the
@@ -124,6 +126,26 @@ pub enum DecodingError {
     /// black or white squares that are wrong.
     ErrorCorrection(errorcode::ErrorDecodingError),
     DataDecoding(decodation::DataDecodingError),
+}
+
+impl core::fmt::Display for DecodingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::PixelConversion(_) => "the pixels are not a valid Data Matrix",
+            Self::ErrorCorrection(_) => "the error correction failed",
+            Self::DataDecoding(_) => "the data codewords can not be decoded",
+        })
+    }
+}
+
+impl core::error::Error for DecodingError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::PixelConversion(err) => Some(err),
+            Self::ErrorCorrection(err) => Some(err),
+            Self::DataDecoding(err) => Some(err),
+        }
+    }
 }
 
 impl DataMatrix {
@@ -200,7 +222,7 @@ impl DataMatrix {
     ///
     /// To place `FNC1` in later positions (the usual GS1 separator between
     /// variable-length element strings), use [encode_segments()](Self::encode_segments)
-    /// with [`Segment::Fnc1`](data::Segment::Fnc1).
+    /// with [`Segment::Fnc1`].
     ///
     /// ```rust
     /// # use datamatrix::{DataMatrix, SymbolList, data::DataEncodingError};
@@ -870,4 +892,14 @@ fn test_mode_switches_without_ascii() {
             .unwrap();
         assert_eq!(data::decode_data(code.data_codewords()).unwrap(), data);
     }
+}
+
+#[test]
+fn test_error_source() {
+    use alloc::string::ToString;
+    use core::error::Error;
+
+    let err = DataMatrix::decode(&[true; 4], 0).unwrap_err();
+    assert_eq!(err.to_string(), "the pixels are not a valid Data Matrix");
+    assert_eq!(err.source().unwrap().to_string(), "the width is zero");
 }

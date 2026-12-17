@@ -20,6 +20,7 @@ mod path;
 pub use path::PathSegment;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BitmapConversionError {
     /// The alignment pattern is not correct.
     Alignment,
@@ -32,6 +33,20 @@ pub enum BitmapConversionError {
     /// No symbol size was found matching the data size.
     SymbolSize,
 }
+
+impl core::fmt::Display for BitmapConversionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Alignment => "the alignment pattern is not correct",
+            Self::Padding => "the padding pattern is not correct",
+            Self::ZeroWidth => "the width is zero",
+            Self::DataSize => "the number of pixels does not match the width",
+            Self::SymbolSize => "there is no symbol with this size",
+        })
+    }
+}
+
+impl core::error::Error for BitmapConversionError {}
 
 /// Abstract "bit" type used in [MatrixMap].
 pub trait Bit: Clone + Copy + PartialEq + core::fmt::Debug {

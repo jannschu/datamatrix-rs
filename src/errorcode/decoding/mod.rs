@@ -11,6 +11,7 @@ use pretty_assertions::assert_eq;
 ///
 /// The specific variant is not relevant for practice.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ErrorDecodingError {
     TooManyErrors,
     /// Error locations were found outside of the codeword.
@@ -19,6 +20,18 @@ pub enum ErrorDecodingError {
     ErrorsOutsideRange,
     Malfunction,
 }
+
+impl core::fmt::Display for ErrorDecodingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::TooManyErrors => "there are too many errors to correct",
+            Self::ErrorsOutsideRange => "an error location is outside of the codewords",
+            Self::Malfunction => "the errors can not be corrected",
+        })
+    }
+}
+
+impl core::error::Error for ErrorDecodingError {}
 
 pub use syndrome_based::decode;
 

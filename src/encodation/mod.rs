@@ -40,10 +40,28 @@ use pretty_assertions::assert_eq;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Error when encoding the data part.
+#[non_exhaustive]
 pub enum DataEncodingError {
+    /// The data does not fit into any of the allowed symbols, or it contains
+    /// something that can not be encoded: an ECI number above 999999, or a
+    /// character that none of the enabled encodation types supports.
     TooMuchOrIllegalData,
+    /// The list of allowed symbols is empty.
     SymbolListEmpty,
 }
+
+impl core::fmt::Display for DataEncodingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::TooMuchOrIllegalData => {
+                "the data does not fit into an allowed symbol or can not be encoded"
+            }
+            Self::SymbolListEmpty => "the list of allowed symbols is empty",
+        })
+    }
+}
+
+impl core::error::Error for DataEncodingError {}
 
 /// A single input character for the encoder.
 ///
