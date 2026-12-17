@@ -181,7 +181,7 @@ fn read_eci(mut data: Reader) -> Result<(Reader, u32), DataDecodingError> {
                 return Err(DataDecodingError::UnexpectedCharacter("2nd after ECI", ch2));
             }
             let mut ch3 = data.eat()?;
-            if !matches!(ch2, 1..=254) {
+            if !matches!(ch3, 1..=254) {
                 return Err(DataDecodingError::UnexpectedCharacter("3rd after ECI", ch3));
             }
             ch1 -= 192;
@@ -359,13 +359,15 @@ fn decode_edifact<'a>(
     Ok((data, EncodationType::Ascii))
 }
 
-fn decode_c40_tuple(a: u8, b: u8) -> (u8, u8, u8) {
-    let mut full = ((a as u16) << 8) + b as u16 - 1;
+fn decode_c40_tuple(a: u8, b: u8) -> Result<(u8, u8, u8), DataDecodingError> {
+    let mut full = (((a as u16) << 8) + b as u16).checked_sub(1).ok_or(
+        DataDecodingError::UnexpectedCharacter("c40/text/x12 pair", 0),
+    )?;
     let tmp = full / 1600;
     let c1 = tmp as u8;
     full -= tmp * 1600;
     let tmp = full / 40;
-    (c1, tmp as u8, (full - tmp * 40) as u8)
+    Ok((c1, tmp as u8, (full - tmp * 40) as u8))
 }
 
 fn dec_x12_val(ch: u8) -> Result<u8, DataDecodingError> {
@@ -390,7 +392,7 @@ fn decode_x12<'a>(
             break;
         }
         let second = data.eat().unwrap();
-        let (c1, c2, c3) = decode_c40_tuple(first, second);
+        let (c1, c2, c3) = decode_c40_tuple(first, second)?;
 
         out.push(dec_x12_val(c1)?);
         out.push(dec_x12_val(c2)?);
@@ -424,7 +426,7 @@ fn decode_c40_like<'a>(
         if first == UNLATCH {
             break;
         }
-        let (c1, c2, c3) = decode_c40_tuple(first, data.eat().unwrap());
+        let (c1, c2, c3) = decode_c40_tuple(first, data.eat().unwrap())?;
         for ch in [c1, c2, c3].iter().copied() {
             if shift == 0 {
                 match ch {

@@ -1,7 +1,7 @@
 /// Module contains test cases found by fuzzing using libfuzzer and afl.
 ///
 /// I now believe in magic. Holy. Shit. 10/10.
-use crate::data::{Segment, decode_data, encode_data};
+use crate::data::{DataDecodingError, Segment, decode_data, decode_str, encode_data};
 use crate::{EncodationType, SymbolList, SymbolSize};
 
 use alloc::vec;
@@ -343,4 +343,39 @@ fn regression21() {
         66, 57, 57, // => 1 + 2 ASCII
         74, 74, 40, 74, 66, 64, 64, 32, 0, // 1 + 6 Edifact + '0'
     ]);
+}
+
+#[test]
+fn invalid_third_eci_codeword() {
+    for ch3 in [0, 255] {
+        assert_eq!(
+            decode_str(&[241, 192, 1, ch3]),
+            Err(DataDecodingError::UnexpectedCharacter("3rd after ECI", ch3))
+        );
+    }
+}
+
+#[test]
+fn invalid_zero_pair() {
+    // latch to C40, Text and X12
+    for latch in [230, 239, 238] {
+        assert_eq!(
+            decode_data(&[latch, 0, 0]),
+            Err(DataDecodingError::UnexpectedCharacter(
+                "c40/text/x12 pair",
+                0
+            ))
+        );
+    }
+}
+
+proptest::proptest! {
+    /// Codewords come from scanned symbols, so no input may cause a panic.
+    #[test]
+    fn decoding_never_panics(codewords in proptest::collection::vec(0u8.., 0..60)) {
+        let _ = decode_data(&codewords);
+        let _ = decode_str(&codewords);
+        // Start with an ECI, which is rare in random data.
+        let _ = decode_str(&[&[241], &codewords[..]].concat());
+    }
 }
