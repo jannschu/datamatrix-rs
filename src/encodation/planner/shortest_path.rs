@@ -73,17 +73,21 @@ fn optimize_plan<'a>(
     let mut plans = Vec::with_capacity(36);
     let mut new_plan = Vec::with_capacity(36);
 
-    if enabled_modes.contains(mode) {
+    let first_iteration = if enabled_modes.contains(mode) {
         plans.push(start_plan);
+        0usize
     } else {
+        // these plans already read the first character
         start_plan.add_switches(&mut plans, data.len(), true, enabled_modes);
-    }
+        1
+    };
 
-    for iteration in 0usize.. {
+    for iteration in first_iteration.. {
         let mut at_end = false;
         let use_as_start = iteration == 0;
 
-        let rest_chars = data.len() - iteration;
+        // is zero for empty data, also if we start with iteration 1
+        let rest_chars = data.len().saturating_sub(iteration);
         for mut plan in plans.drain(0..) {
             let plan_copy_before_step = plan.clone();
             let result = if let Some(result) = plan.step() {

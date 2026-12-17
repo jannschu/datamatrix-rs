@@ -793,3 +793,22 @@ fn test_macro_payload_end() {
         }
     }
 }
+
+#[test]
+fn test_mode_switches_without_ascii() {
+    let cases: [(&[u8], FlagSet<EncodationType>); 3] = [
+        (b"\r>>*", EncodationType::C40 | EncodationType::Edifact),
+        (
+            b">\r*@[[",
+            EncodationType::Text | EncodationType::X12 | EncodationType::Edifact,
+        ),
+        (b"", EncodationType::C40 | EncodationType::Edifact),
+    ];
+    for (data, modes) in cases {
+        let code = DataMatrixBuilder::new()
+            .with_encodation_types(modes)
+            .encode(data)
+            .unwrap();
+        assert_eq!(data::decode_data(code.data_codewords()).unwrap(), data);
+    }
+}
