@@ -14,6 +14,9 @@
 //!    guard that needs no internals.
 //! 3. `round_trip` — encode followed by decode returns the input (the property
 //!    the AFL fuzz target also checks).
+//! 4. `mixed_input` — all of this for data, `FNC1` and ECI in any order, for
+//!    macro envelopes, and for modes without ASCII. Also makes sure that the
+//!    encoder finds a solution if plain ASCII is one.
 
 use alloc::vec::Vec;
 
@@ -265,6 +268,71 @@ proptest! {
             let (output, spans) = decoded.unwrap();
             prop_assert_eq!(output, expected_decoding(&input));
             prop_assert_eq!(spans, expected_eci_spans(&input));
+        }
+    }
+}
+
+/// Runs of data and control characters in any order, also at the start and end.
+fn mixed_input_strategy() -> impl Strategy<Value = Vec<InputChar>> {
+    let bytes = |range| proptest::collection::vec(range, 1..12);
+    let run = prop_oneof![
+        bytes(0u8..=255),
+        bytes(0x20u8..=0x5e),
+        bytes(b'0'..=b'9'),
+        bytes(b'A'..=b'Z'),
+        bytes(b'a'..=b'z'),
+    ]
+    .prop_map(|run| run.into_iter().map(InputChar::Byte).collect::<Vec<_>>());
+    let part = prop_oneof![
+        4 => run,
+        1 => Just(alloc::vec![InputChar::Fnc1]),
+        1 => (0u32..=999999).prop_map(|n| alloc::vec![InputChar::Eci(n)]),
+    ];
+    let input = proptest::collection::vec(part, 0..6).prop_map(|parts| parts.concat());
+    (input, 0..4).prop_map(|(input, envelope)| {
+        let head = match envelope {
+            0 => super::MACRO05_HEAD,
+            1 => super::MACRO06_HEAD,
+            _ => return input,
+        };
+        let to_input = crate::data::bytes_to_input;
+        [to_input(head), input, to_input(super::MACRO_TRAIL)].concat()
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    #[test]
+    fn mixed_input(
+        input in mixed_input_strategy(),
+        mask in 1u8..64,
+        symbols in symbols_strategy(),
+        use_macros in any::<bool>(),
+    ) {
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let result = encode_input_internal(&input, &symbols, modes, use_macros);
+
+        if modes.contains(EncodationType::Ascii) {
+            let ascii = encode_input_internal(&input, &symbols, EncodationType::Ascii, false);
+            if let Ok((_, ascii_size)) = ascii {
+                prop_assert!(result.is_ok(), "ASCII fits {:?}, but got {:?}", ascii_size, result);
+                let size = result.as_ref().unwrap().1;
+                prop_assert!(size.num_data_codewords() <= ascii_size.num_data_codewords());
+            }
+        }
+
+        if let Ok((codewords, _)) = result {
+            let (output, mut spans) =
+                crate::decodation::decode_data_with_eci(&codewords).unwrap();
+            if [super::MACRO05, super::MACRO06].contains(&codewords[0]) {
+                // the decoder adds a span for the trailer if there are others
+                spans.pop();
+            }
+            // a leading FNC1 is a flag and not a part of the data
+            let data = input.strip_prefix(&[InputChar::Fnc1]).unwrap_or(&input);
+            prop_assert_eq!(output, expected_decoding(data));
+            prop_assert_eq!(spans, expected_eci_spans(data));
         }
     }
 }
