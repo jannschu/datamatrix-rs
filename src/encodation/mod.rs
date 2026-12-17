@@ -298,6 +298,8 @@ impl<'a> GenericDataEncoder<'a> {
             if body.len() >= head.len() + MACRO_TRAIL.len() && input_starts_with(body, head) {
                 self.codewords.push(cw);
                 self.data = &body[head.len()..body.len() - MACRO_TRAIL.len()];
+                // `backup()` needs `data` to be the end of `input`
+                self.input = self.data;
                 break;
             }
         }

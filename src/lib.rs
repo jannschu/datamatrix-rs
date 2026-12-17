@@ -776,3 +776,20 @@ fn test_eci_out_of_range_is_rejected() {
     );
     assert_eq!(err, Err(data::DataEncodingError::TooMuchOrIllegalData));
 }
+
+#[test]
+fn test_macro_payload_end() {
+    // At the end of the data some modes step back to encode the last characters
+    // in another way. They must not read the trailer of the envelope.
+    let payload = b"ZYABZAYAZYAXC1P4711\x1DQ12\x1DSXYZ789\x1D";
+    for head in [encodation::MACRO05_HEAD, encodation::MACRO06_HEAD] {
+        for start in 0..payload.len() {
+            for end in start..=payload.len() {
+                let data = [head, &payload[start..end], encodation::MACRO_TRAIL].concat();
+                let code = DataMatrix::encode(&data, SymbolList::default()).unwrap();
+                assert!(code.data_codewords()[0] >= encodation::MACRO05);
+                assert_eq!(data::decode_data(code.data_codewords()).unwrap(), data);
+            }
+        }
+    }
+}
