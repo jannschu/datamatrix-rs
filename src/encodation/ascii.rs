@@ -49,6 +49,11 @@ pub(super) fn eci_len(c: u32) -> usize {
     }
 }
 
+/// Encode the two ASCII digits `a` and `b` as one codeword.
+pub(super) fn digits_codeword(a: u8, b: u8) -> u8 {
+    (a - b'0') * 10 + (b - b'0') + 130
+}
+
 pub(super) fn two_digits_coming(rest: &[InputChar]) -> bool {
     match rest {
         [a, b, ..] => a.is_ascii_digit() && b.is_ascii_digit(),
@@ -66,7 +71,7 @@ pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncoding
         if two_digits {
             let a = ctx.eat().unwrap().byte()?;
             let b = ctx.eat().unwrap().byte()?;
-            ctx.push((a - b'0') * 10 + (b - b'0') + 130);
+            ctx.push(digits_codeword(a, b));
             continue;
         }
         match ctx.eat() {

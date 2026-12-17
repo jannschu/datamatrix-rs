@@ -255,6 +255,26 @@ impl<'a> GenericDataEncoder<'a> {
             codewords.extend(ascii::eci_codewords(*n));
             data = rest;
         }
+        // FNC1 as the second codeword marks an industry format (5.2.4.6, 11.2). If
+        // we leave this to the planner, then the meaning depends on the mode.
+        if codewords.is_empty() {
+            match data {
+                [
+                    InputChar::Byte(a @ b'0'..=b'9'),
+                    InputChar::Byte(b @ b'0'..=b'9'),
+                    InputChar::Fnc1,
+                    rest @ ..,
+                ] => {
+                    codewords.extend([ascii::digits_codeword(*a, *b), FNC1]);
+                    data = rest;
+                }
+                [InputChar::Byte(ch @ 0..=127), InputChar::Fnc1, rest @ ..] => {
+                    codewords.extend([ch + 1, FNC1]);
+                    data = rest;
+                }
+                _ => (),
+            }
+        }
         Self {
             data,
             input: data,
@@ -287,6 +307,11 @@ impl<'a> GenericDataEncoder<'a> {
         // The macro only abbreviates a *complete* envelope. The trailer does not
         // depend on which header matches, so check it once up front.
         if !input_ends_with(body, MACRO_TRAIL) {
+            return;
+        }
+        // All headers have the same length. A FNC1 after it is a field separator, but
+        // after a macro codeword it is the second codeword, which marks a format.
+        if body.get(MACRO05_HEAD.len()) == Some(&InputChar::Fnc1) {
             return;
         }
         for (head, cw) in [(MACRO05_HEAD, MACRO05), (MACRO06_HEAD, MACRO06)] {
@@ -364,12 +389,21 @@ impl<'a> GenericDataEncoder<'a> {
 
     /// Number of data codewords the encoder emits before padding.
     ///
-    /// Used by the consistency proptests to check that the planner's predicted
-    /// cost matches what the encoder actually produces.
+    /// Returns the number predicted by the planner and the actual number. Used by the
+    /// consistency proptests to check that both match.
     #[cfg(test)]
-    pub(crate) fn unpadded_len(&mut self) -> Result<usize, DataEncodingError> {
+    pub(crate) fn unpadded_len(&mut self) -> Result<(Option<usize>, usize), DataEncodingError> {
+        let written = self.codewords.len();
+        let predicted = planner::optimize_cost(
+            self.data,
+            written,
+            EncodationType::Ascii,
+            self.symbol_list,
+            self.enabled_modes,
+        )
+        .map(|cost| written + cost);
         self.encode_to_unpadded()?;
-        Ok(self.codewords.len())
+        Ok((predicted, self.codewords.len()))
     }
 
     fn symbol_for(&self, extra_codewords: usize) -> Option<SymbolSize> {

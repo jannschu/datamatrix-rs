@@ -41,9 +41,16 @@ use pretty_assertions::assert_eq;
 pub enum Segment<'a> {
     /// Raw data bytes (Latin-1 / printable ASCII), encoded as-is.
     Data(&'a [u8]),
-    /// An `FNC1` symbol. In the first (or, after a Structured Append header,
-    /// fifth/sixth) position it marks the symbol as GS1/industry formatted;
-    /// elsewhere it is a field separator that decoders return as byte 29.
+    /// An `FNC1` symbol. The meaning depends on the position:
+    ///
+    /// - At the start of the input it marks the symbol as GS1 formatted.
+    /// - After exactly one ASCII character or two digits it marks the symbol as
+    ///   formatted according to another industry standard. Readers use the symbology
+    ///   identifier to report this and do not transmit the `FNC1`.
+    /// - Elsewhere it is a field separator that readers return as byte 29.
+    ///
+    /// [`decode_data`] and [`decode_str`] do not return the first kind, and return
+    /// byte 29 for the other two.
     Fnc1,
     /// Switch the [Extended Channel Interpretation](https://en.wikipedia.org/wiki/Extended_Channel_Interpretation)
     /// from this point until the end of the data or the next `Eci`. The number
@@ -120,16 +127,16 @@ pub(crate) fn encode_input_internal(
     encoder.codewords()
 }
 
-/// Number of data codewords the encoder emits before padding.
+/// Number of data codewords before padding: the prediction of the planner and what
+/// the encoder emits.
 ///
-/// Encodes plain bytes with no macros and no control characters, matching what
-/// `planner::optimize_cost` is compared against.
+/// Encodes plain bytes with no macros and no control characters.
 #[cfg(test)]
 pub(crate) fn encode_data_unpadded_len(
     data: &[u8],
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
-) -> Option<usize> {
+) -> Option<(Option<usize>, usize)> {
     encode_input_unpadded_len(&bytes_to_input(data), symbol_list, enabled_modes)
 }
 
@@ -140,7 +147,7 @@ pub(crate) fn encode_input_unpadded_len(
     input: &[InputChar],
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
-) -> Option<usize> {
+) -> Option<(Option<usize>, usize)> {
     let mut encoder = GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into());
     encoder.unpadded_len().ok()
 }

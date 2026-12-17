@@ -570,7 +570,7 @@ fn test_simple_gs1() {
 fn test_fnc1_mid_stream_ascii() {
     use data::Segment;
     let code = DataMatrix::encode_segments(
-        &[Segment::Data(b"A"), Segment::Fnc1, Segment::Data(b"B")],
+        &[Segment::Data(b"AB"), Segment::Fnc1, Segment::Data(b"C")],
         SymbolList::default(),
     )
     .unwrap();
@@ -581,7 +581,7 @@ fn test_fnc1_mid_stream_ascii() {
     );
     // ... and decoders return it as byte 29.
     let decoded = data::decode_data(code.data_codewords()).unwrap();
-    assert_eq!(decoded, b"A\x1DB");
+    assert_eq!(decoded, b"AB\x1DC");
 }
 
 #[test]
@@ -678,6 +678,53 @@ fn test_fnc1_start_and_leading_segment() {
         .unwrap();
     let expected = DataMatrix::encode_segments(&segments, SymbolList::default()).unwrap();
     assert_eq!(code, expected);
+}
+
+#[test]
+fn test_fnc1_as_second_codeword() {
+    use data::Segment;
+    // The modes which are best for the rest must not change the meaning.
+    for (first, codeword) in [(&b"a"[..], 98), (b"7", 56), (b"42", 172)] {
+        for rest in [
+            &b"bbbbbbbbb"[..],
+            b"CCCCCCCCC",
+            b"123456789",
+            b"\xFF\xFF\xFF\xFF",
+        ] {
+            for len in 0..=rest.len() {
+                let code = DataMatrix::encode_segments(
+                    &[
+                        Segment::Data(first),
+                        Segment::Fnc1,
+                        Segment::Data(&rest[..len]),
+                    ],
+                    SymbolList::default(),
+                )
+                .unwrap();
+                let codewords = code.data_codewords();
+                assert_eq!(codewords[..2], [codeword, encodation::ascii::FNC1]);
+                let decoded = data::decode_data(codewords).unwrap();
+                assert_eq!(decoded, [first, b"\x1D", &rest[..len]].concat());
+            }
+        }
+    }
+}
+
+#[test]
+fn test_fnc1_after_macro_head_suppresses_macro() {
+    use data::Segment;
+    // Behind a macro codeword the FNC1 would be the second codeword.
+    let code = DataMatrix::encode_segments(
+        &[
+            Segment::Data(b"[)>\x1E05\x1D"),
+            Segment::Fnc1,
+            Segment::Data(b"abc\x1E\x04"),
+        ],
+        SymbolList::default(),
+    )
+    .unwrap();
+    let decoded = data::decode_data(code.data_codewords()).unwrap();
+    assert_eq!(decoded, b"[)>\x1E05\x1D\x1Dabc\x1E\x04");
 }
 
 #[test]

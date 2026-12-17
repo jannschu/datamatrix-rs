@@ -25,7 +25,6 @@ use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
     encode_input_unpadded_len,
 };
-use crate::encodation::planner::optimize_cost;
 use crate::symbol_size::{SymbolList, SymbolSize};
 
 /// All encodation modes, in declaration order so bit `i` maps to `MODES[i]`.
@@ -160,14 +159,7 @@ proptest! {
         symbols in symbols_strategy(),
     ) {
         let modes = modes_from_mask(mask);
-        if let Some(actual) = encode_data_unpadded_len(&data, &symbols, modes) {
-            let predicted = optimize_cost(
-                &crate::data::bytes_to_input(&data),
-                0,
-                EncodationType::Ascii,
-                &symbols,
-                modes,
-            );
+        if let Some((predicted, actual)) = encode_data_unpadded_len(&data, &symbols, modes) {
             prop_assert_eq!(
                 predicted, Some(actual),
                 "planner predicted {:?} codewords but encoder produced {}; data={:?} modes={:?}",
@@ -219,8 +211,7 @@ proptest! {
         symbols in symbols_strategy(),
     ) {
         let modes = modes_from_mask(mask);
-        if let Some(actual) = encode_input_unpadded_len(&input, &symbols, modes) {
-            let predicted = optimize_cost(&input, 0, EncodationType::Ascii, &symbols, modes);
+        if let Some((predicted, actual)) = encode_input_unpadded_len(&input, &symbols, modes) {
             prop_assert_eq!(
                 predicted, Some(actual),
                 "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
@@ -252,8 +243,7 @@ proptest! {
         symbols in symbols_strategy(),
     ) {
         let modes = modes_from_mask(mask);
-        if let Some(actual) = encode_input_unpadded_len(&input, &symbols, modes) {
-            let predicted = optimize_cost(&input, 0, EncodationType::Ascii, &symbols, modes);
+        if let Some((predicted, actual)) = encode_input_unpadded_len(&input, &symbols, modes) {
             prop_assert_eq!(
                 predicted, Some(actual),
                 "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
