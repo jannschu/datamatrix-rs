@@ -60,9 +60,9 @@ this approach allows high flexibility.
 - [x] ECI encoding, including mid-stream switches.
 - [ ] Visual detection in images.
 - [ ] Detailed decoder output.
-- [ ] ECI decoding. `decode_data` rejects ECI and `decode_str` only covers the
-      UTF-8/Latin-1 cases; the charset mapping tables need the standards
-      (several hundred dollars).
+- [ ] Complete ECI decoding. `decode_data` rejects ECI. `decode_str` supports
+      UTF-8, ASCII, Latin-1, ISO 8859-9 and ISO 8859-11, and most other character
+      sets with the feature `extended_eci`.
 
 Things in consideration for after that:
 

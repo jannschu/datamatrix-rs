@@ -26,11 +26,12 @@ use pretty_assertions::assert_eq;
 /// A Data Matrix can carry more than plain data bytes: control functions like
 /// `FNC1` have no data-byte representation and must be requested explicitly.
 /// A slice of segments describes such mixed input, e.g. for GS1 where `FNC1`
-/// separates variable-length element strings:
+/// marks the symbol at the start and separates variable-length element strings:
 ///
 /// ```rust
-/// # use datamatrix::{DataMatrixBuilder, data::Segment};
+/// # use datamatrix::{DataMatrixBuilder, Segment};
 /// let code = DataMatrixBuilder::new().encode_segments(&[
+///     Segment::Fnc1,
 ///     Segment::Data(b"01034531200000111719112510ABCD1234"),
 ///     Segment::Fnc1,
 ///     Segment::Data(b"2110"),
@@ -40,7 +41,7 @@ use pretty_assertions::assert_eq;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Segment<'a> {
-    /// Raw data bytes (Latin-1 / printable ASCII), encoded as-is.
+    /// Raw data bytes, encoded as-is. Without an ECI, readers interpret them as Latin-1.
     Data(&'a [u8]),
     /// An `FNC1` symbol. The meaning depends on the position:
     ///

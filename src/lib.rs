@@ -245,13 +245,14 @@ impl DataMatrix {
     /// Encode mixed data and control-character [segments](data::Segment).
     ///
     /// This is a wrapper for [DataMatrixBuilder::encode_segments]. It allows
-    /// `FNC1` symbols anywhere in the input, e.g. as separators in a GS1 Data
-    /// Matrix.
+    /// `FNC1` and ECI anywhere in the input, e.g. `FNC1` at the start and as a
+    /// separator in a GS1 Data Matrix.
     ///
     /// ```rust
-    /// # use datamatrix::{DataMatrix, SymbolList, data::Segment};
+    /// # use datamatrix::{DataMatrix, SymbolList, Segment};
     /// let data_matrix = DataMatrix::encode_segments(
     ///     &[
+    ///         Segment::Fnc1,
     ///         Segment::Data(b"0103453120000011"),
     ///         Segment::Fnc1,
     ///         Segment::Data(b"2110"),
@@ -383,13 +384,27 @@ impl DataMatrixBuilder {
     /// Encode mixed data and control-character [segments](data::Segment).
     ///
     /// Unlike [encode()](Self::encode), which takes plain bytes, this accepts
-    /// `FNC1` symbols anywhere in the input, not just at the start. This is the
-    /// general way to produce GS1 Data Matrix codes whose variable-length
-    /// element strings are separated by `FNC1`.
+    /// `FNC1` and ECI anywhere in the input. This is the general way to produce
+    /// GS1 Data Matrix codes, which start with `FNC1` and can also use it to
+    /// separate variable-length element strings.
+    ///
+    /// The meaning of `FNC1` depends on its position, see [`Segment::Fnc1`].
+    ///
+    /// If [macros](Self::with_macros) are enabled, a complete ISO/IEC 15434
+    /// envelope is abbreviated. This is not done if `FNC1` or an ECI is in front
+    /// of the envelope, or if `FNC1` follows its header.
+    ///
+    /// # Errors
+    ///
+    /// Encoding fails if the data does not fit, if an ECI number is above 999999,
+    /// or if the [enabled encodation types](Self::with_encodation_types) can not
+    /// encode the input. An `FNC1` in the middle of the data needs ASCII, C40 or
+    /// Text. An ECI in the middle of the data needs ASCII.
     ///
     /// ```rust
-    /// # use datamatrix::{DataMatrixBuilder, data::Segment};
+    /// # use datamatrix::{DataMatrixBuilder, Segment};
     /// let code = DataMatrixBuilder::new().encode_segments(&[
+    ///     Segment::Fnc1,
     ///     Segment::Data(b"0103453120000011"),
     ///     Segment::Fnc1,
     ///     Segment::Data(b"2110"),
@@ -764,8 +779,8 @@ fn test_fnc1_after_macro_head_suppresses_macro() {
 #[test]
 fn test_fnc1_falls_back_to_ascii_base() {
     use data::Segment;
-    // ASCII is always the base mode, so even when only X12 is requested the
-    // FNC1 (which X12 cannot represent) still encodes via the ASCII base.
+    // X12 cannot represent FNC1, but the last codeword of a symbol after X12 can
+    // always be ASCII, also if only X12 is enabled.
     let code = DataMatrixBuilder::new()
         .with_encodation_types(EncodationType::X12)
         .encode_segments(&[Segment::Data(b"123"), Segment::Fnc1])
