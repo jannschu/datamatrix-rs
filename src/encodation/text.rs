@@ -11,6 +11,7 @@ fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     c40::low_ascii_to_c40_symbols(ctx, new_ch);
 }
 
+#[cfg(test)]
 pub fn in_base_set(ch: InputChar) -> bool {
     matches!(ch, InputChar::Byte(b' ' | b'0'..=b'9' | b'a'..=b'z'))
 }

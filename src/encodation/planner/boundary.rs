@@ -56,6 +56,7 @@ pub(crate) fn optimize(
 }
 
 /// Number of data codewords that the plan of [`optimize`] needs, without `written`.
+#[cfg(test)]
 pub(crate) fn optimize_cost(
     data: &[InputChar],
     written: usize,
@@ -834,7 +835,7 @@ fn test_switches() {
 /// The number of codewords where the group position matters.
 #[test]
 fn test_cost_at_group_positions() {
-    let cases: [(&[u8], usize); 5] = [
+    let cases: [(&[u8], usize); 8] = [
         // EDIFACT must start at the second character to end without an UNLATCH
         (b"(3KF1/=0!eR", 10),
         // C40 must start at the second character to fill the symbol
@@ -845,6 +846,10 @@ fn test_cost_at_group_positions() {
         (b"fedecffd5034701B DE0", 16),
         // X12 and the digits in ASCII without UNLATCH
         (b"*********00", 8),
+        // six digits at the end are better in ASCII
+        (b"c0c0ccaab225325", 11),
+        (b"abcdefghijkl123456", 13),
+        (b"Order number 123456", 14),
     ];
     for (data, expected) in cases {
         let data = super::input(data);

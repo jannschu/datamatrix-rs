@@ -138,7 +138,7 @@ pub(crate) fn encode_data_unpadded_len(
     data: &[u8],
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
-) -> Option<(Option<usize>, usize)> {
+) -> (Option<usize>, Option<usize>) {
     encode_input_unpadded_len(&bytes_to_input(data), symbol_list, enabled_modes)
 }
 
@@ -149,9 +149,9 @@ pub(crate) fn encode_input_unpadded_len(
     input: &[InputChar],
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
-) -> Option<(Option<usize>, usize)> {
+) -> (Option<usize>, Option<usize>) {
     let mut encoder = GenericDataEncoder::with_size(input, symbol_list, enabled_modes.into());
-    encoder.unpadded_len().ok()
+    encoder.unpadded_len()
 }
 
 /// Compute a plan for when to switch encodation types during data encoding.
@@ -180,13 +180,7 @@ pub fn encodation_plan(
     symbol_list: &SymbolList,
     enabled_modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<Vec<(usize, EncodationType)>> {
-    optimize(
-        &bytes_to_input(data),
-        0,
-        EncodationType::Ascii,
-        symbol_list,
-        enabled_modes.into(),
-    )
+    optimize(&bytes_to_input(data), 0, symbol_list, enabled_modes.into())
 }
 
 /// Try to convert an UTF-8 encoded string to Latin 1.

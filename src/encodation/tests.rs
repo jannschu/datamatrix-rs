@@ -3,7 +3,7 @@ use alloc::{vec, vec::Vec};
 use flagset::FlagSet;
 
 use super::{DataEncodingError, EncodingContext, InputChar, encodation_type::EncodationType};
-use crate::data::{Segment, encode_data};
+use crate::data::{Segment, decode_data, encode_data};
 use crate::symbol_size::SymbolList;
 
 #[cfg(test)]
@@ -171,12 +171,10 @@ fn test_c40_special_case_b() {
 
 #[test]
 fn test_c40_special_case_c() {
-    //case "c": Unlatch and write last character in ASCII
+    // case "c": Unlatch and write last character in ASCII
     assert_eq!(
-        enc(b"?      T        \xda  \x10"),
-        vec![
-            64, 230, 19, 60, 19, 60, 206, 188, 19, 60, 19, 60, 11, 24, 19, 57, 254, 17
-        ],
+        enc_mode(b"AAAA", EncodationType::C40),
+        vec![230, 89, 191, 254, 66]
     );
 }
 
@@ -390,8 +388,8 @@ fn test_edifact_8() {
         enc(b".XXX.XXX.XXX.XXX.XXX.XXX.\xFCXX.XXX.XXX.XXX.XXX.XXX.XXX"),
         vec![
             240, 185, 134, 24, 185, 134, 24, 185, 134, 24, 185, 134, 24, 185, 134, 24, 185, 134,
-            24, 185, 240, 235, 125, 240, 97, 139, 152, 97, 139, 152, 97, 139, 152, 97, 139, 152,
-            97, 139, 152, 97, 139, 152, 89, 89
+            31, 89, 47, 235, 125, 240, 97, 139, 152, 97, 139, 152, 97, 139, 152, 97, 139, 152, 97,
+            139, 152, 97, 139, 152, 89, 89
         ]
     );
 }
@@ -440,7 +438,7 @@ fn test_base256_5() {
     // Mixed Base256 + ASCII
     assert_eq!(
         enc(b"\xab\xe4\xf6\xfc\xe9\xbb 234"),
-        vec![231, 51, 108, 59, 226, 126, 1, 104, 99, 153, 53, 129],
+        vec![231, 52, 108, 59, 226, 126, 1, 104, 99, 10, 164, 129],
         // Alternative:
         // vec![231, 50, 108, 59, 226, 126, 1, 104, 33, 153, 53, 129]
     );
@@ -451,8 +449,8 @@ fn test_base256_6() {
     assert_eq!(
         enc(b"\xab\xe4\xf6\xfc\xe9\xbb 23\xa3 1234567890123456789"),
         vec![
-            231, 55, 108, 59, 226, 126, 1, 104, 99, 10, 161, 167, 185, 142, 164, 186, 208, 220,
-            142, 164, 186, 208, 58, 129, 59, 209, 104, 254, 150, 45
+            231, 56, 108, 59, 226, 126, 1, 104, 99, 10, 161, 167, 185, 96, 153, 175, 197, 219, 131,
+            153, 175, 197, 219, 129, 59, 209, 104, 254, 150, 45
         ],
         // Alternative:
         // vec![
@@ -531,7 +529,8 @@ fn test_hello_world() {
     let out = enc(b"Hello World!");
     assert_eq!(
         out,
-        vec![73, 239, 116, 130, 175, 123, 148, 64, 158, 234, 254, 34]
+        // Text needs the same number of codewords, but ASCII is the simpler mode
+        vec![73, 102, 109, 109, 112, 33, 88, 112, 115, 109, 101, 34]
     );
 }
 
@@ -641,9 +640,18 @@ fn test_only_edifact() {
 }
 
 #[test]
-fn test_only_edifact_impossible() {
+fn test_only_edifact_ends_in_ascii() {
+    // EDIFACT can encode up to four characters at the end in ASCII: directly after the
+    // latch, inside of a group and after a full group
+    for (data, size) in [(&b"aaa"[..], 5), (b"AAaaa", 8), (b"AAAAaaaa", 10)] {
+        let words = enc_mode(data, EncodationType::Edifact);
+        assert_eq!(words.len(), size, "{data:?}");
+        assert_eq!(words[0], super::ascii::LATCH_EDIFACT);
+        assert_eq!(decode_data(&words).as_deref(), Ok(data));
+    }
+
     let code = encode_data(
-        &[Segment::Data(b"aaa")],
+        &[Segment::Data(b"aaaaa")],
         &SymbolList::default(),
         EncodationType::Edifact,
         false,

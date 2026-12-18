@@ -49,6 +49,7 @@ pub(super) fn low_ascii_to_c40_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     }
 }
 
+#[cfg(test)]
 pub(super) fn in_base_set(ch: InputChar) -> bool {
     matches!(ch, InputChar::Byte(b' ' | b'0'..=b'9' | b'A'..=b'Z'))
 }

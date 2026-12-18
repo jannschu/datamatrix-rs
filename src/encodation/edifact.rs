@@ -105,6 +105,11 @@ fn handle_end<T: EncodingContext>(
 
 pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
     let mut symbols = ArrayVec::<u8, 4>::new();
+    // The plan can leave EDIFACT directly after the latch, without a character in between.
+    // This happens if ASCII is not enabled, because EDIFACT can encode the end in ASCII.
+    if ctx.maybe_switch_mode()? {
+        return handle_end(ctx, symbols);
+    }
     while ctx.has_more_characters() {
         // Like the planner, check this before we read a group. The rest can have
         // control characters, which only ASCII can encode, or four digits.

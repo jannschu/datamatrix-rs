@@ -376,7 +376,6 @@ impl<'a> GenericDataEncoder<'a> {
         let plan = planner::optimize(
             self.data,
             self.codewords.len(),
-            EncodationType::Ascii,
             self.symbol_list,
             self.enabled_modes,
         )
@@ -416,23 +415,18 @@ impl<'a> GenericDataEncoder<'a> {
             .ok_or(DataEncodingError::TooMuchOrIllegalData)
     }
 
-    /// Number of data codewords the encoder emits before padding.
+    /// Number of data codewords before padding.
     ///
-    /// Returns the number predicted by the planner and the actual number. Used by the
-    /// consistency proptests to check that both match.
+    /// Returns the number predicted by the planner and the number that the encoder emits,
+    /// or `None` if it fails. Used by the consistency proptests to check that both match.
     #[cfg(test)]
-    pub(crate) fn unpadded_len(&mut self) -> Result<(Option<usize>, usize), DataEncodingError> {
+    pub(crate) fn unpadded_len(&mut self) -> (Option<usize>, Option<usize>) {
         let written = self.codewords.len();
-        let predicted = planner::optimize_cost(
-            self.data,
-            written,
-            EncodationType::Ascii,
-            self.symbol_list,
-            self.enabled_modes,
-        )
-        .map(|cost| written + cost);
-        self.encode_to_unpadded()?;
-        Ok((predicted, self.codewords.len()))
+        let predicted =
+            planner::optimize_cost(self.data, written, self.symbol_list, self.enabled_modes)
+                .map(|cost| written + cost);
+        let result = self.encode_to_unpadded();
+        (predicted, result.ok().map(|_| self.codewords.len()))
     }
 
     fn symbol_for(&self, extra_codewords: usize) -> Option<SymbolSize> {

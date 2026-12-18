@@ -28,8 +28,7 @@ use alloc::vec::Vec;
 use flagset::FlagSet;
 use proptest::prelude::*;
 
-use super::planner::boundary::{self, exact::exact_cost};
-use super::planner::{exhaustive_cost, optimize_cost};
+use super::planner::{boundary::exact::exact_cost, optimize_cost, shortest_path};
 use super::{EncodationType, GenericDataEncoder, InputChar};
 use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
@@ -177,7 +176,7 @@ fn short_runs_strategy() -> impl Strategy<Value = Vec<u8>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
-    /// The planner removes plans early to be fast. This must not change the cost.
+    /// The old search removes plans early to be fast. This must not change the cost.
     #[test]
     fn pruning_keeps_the_best_plan(
         data in short_runs_strategy(),
@@ -190,8 +189,9 @@ proptest! {
     ) {
         let data = crate::data::bytes_to_input(&data);
         let modes = modes_from_mask(mask);
-        let cost = optimize_cost(&data, 0, EncodationType::Ascii, &symbols, modes);
-        let best = exhaustive_cost(&data, 0, EncodationType::Ascii, &symbols, modes);
+        let start = EncodationType::Ascii;
+        let cost = shortest_path::optimize_cost(&data, 0, start, &symbols, modes);
+        let best = shortest_path::exhaustive_cost(&data, 0, start, &symbols, modes);
         prop_assert_eq!(cost, best);
     }
 }
@@ -199,27 +199,17 @@ proptest! {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
-    /// Whenever the encoder succeeds, the planner must predict exactly the
-    /// number of codewords it emits (before padding).
-    ///
-    /// The reverse is not asserted: the planner can report a cost for a plan
-    /// that does not fit the symbol list (ASCII planning is not bounded by
-    /// symbol capacity), while the encoder correctly rejects it. The encoder
-    /// is authoritative, so we only compare on the inputs it accepts.
+    /// The planner must predict exactly the number of codewords that the encoder emits
+    /// (before padding). If the planner finds a plan, then the encoder must succeed.
     #[test]
     fn planner_cost_matches_encoder_length(
         data in data_strategy(),
-        mask in any::<u8>(),
+        mask in 1u8..64,
         symbols in symbols_strategy(),
     ) {
-        let modes = modes_from_mask(mask);
-        if let Some((predicted, actual)) = encode_data_unpadded_len(&data, &symbols, modes) {
-            prop_assert_eq!(
-                predicted, Some(actual),
-                "planner predicted {:?} codewords but encoder produced {}; data={:?} modes={:?}",
-                predicted, actual, data, modes,
-            );
-        }
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let (predicted, actual) = encode_data_unpadded_len(&data, &symbols, modes);
+        prop_assert_eq!(predicted, actual);
     }
 
     /// Enabling more modes gives the planner strictly more options, so the
@@ -261,17 +251,12 @@ proptest! {
     #[test]
     fn planner_cost_matches_encoder_length_with_fnc1(
         input in input_with_fnc1_strategy(),
-        mask in any::<u8>(),
+        mask in 1u8..64,
         symbols in symbols_strategy(),
     ) {
-        let modes = modes_from_mask(mask);
-        if let Some((predicted, actual)) = encode_input_unpadded_len(&input, &symbols, modes) {
-            prop_assert_eq!(
-                predicted, Some(actual),
-                "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
-                predicted, actual, input, modes,
-            );
-        }
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let (predicted, actual) = encode_input_unpadded_len(&input, &symbols, modes);
+        prop_assert_eq!(predicted, actual);
     }
 
     /// Encoding FNC1-bearing input and decoding returns each FNC1 as byte 29.
@@ -293,17 +278,12 @@ proptest! {
     #[test]
     fn planner_cost_matches_encoder_length_with_eci(
         input in input_with_eci_strategy(),
-        mask in any::<u8>(),
+        mask in 1u8..64,
         symbols in symbols_strategy(),
     ) {
-        let modes = modes_from_mask(mask);
-        if let Some((predicted, actual)) = encode_input_unpadded_len(&input, &symbols, modes) {
-            prop_assert_eq!(
-                predicted, Some(actual),
-                "planner predicted {:?} codewords but encoder produced {}; input={:?} modes={:?}",
-                predicted, actual, input, modes,
-            );
-        }
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let (predicted, actual) = encode_input_unpadded_len(&input, &symbols, modes);
+        prop_assert_eq!(predicted, actual);
     }
 
     /// Encoding ECI-bearing input and decoding returns the data bytes plus the
@@ -394,7 +374,7 @@ fn check_boundary_search(
     symbols: &SymbolList,
     modes: FlagSet<EncodationType>,
 ) -> Result<(), TestCaseError> {
-    let cost = boundary::optimize_cost(input, written, symbols, modes);
+    let cost = optimize_cost(input, written, symbols, modes);
     // If there is no plan, then the exact search must not find one of any size
     let limit = cost.unwrap_or(usize::MAX);
     let exact = exact_cost(input, written, symbols, modes, limit);
@@ -441,24 +421,34 @@ proptest! {
 
 /// Let the encoder follow the plan that uses `modes[i]` for the character `i`.
 ///
+/// If ASCII is not enabled, then only EDIFACT can switch to it. So a plan that goes from
+/// another mode to ASCII gets an EDIFACT part without characters in between.
+///
 /// Return the number of codewords before the padding, or `None` if the plan is not possible.
 /// The encoder can also write wrong data for such a plan, so this decodes the result.
 fn encode_with_modes(
     input: &[InputChar],
     symbols: &SymbolList,
+    enabled: FlagSet<EncodationType>,
     modes: &[EncodationType],
 ) -> Option<usize> {
     let mut plan = Vec::new();
+    let mut previous = None;
     for (i, &mode) in modes.iter().enumerate() {
-        if i == 0 || modes[i - 1] != mode {
-            plan.push((modes.len() - i, mode));
+        if previous != Some(mode) {
+            let left = modes.len() - i;
+            if !enabled.contains(mode) && previous != Some(EncodationType::Edifact) {
+                plan.push((left, EncodationType::Edifact));
+            }
+            plan.push((left, mode));
         }
+        previous = Some(mode);
     }
     plan.push((0, modes.last().copied().unwrap_or(EncodationType::Ascii)));
 
     // The encoder panics if it cannot switch at a position, for example between two digits
     let result = std::panic::catch_unwind(|| {
-        let mut encoder = GenericDataEncoder::with_size(input, symbols, EncodationType::all());
+        let mut encoder = GenericDataEncoder::with_size(input, symbols, enabled);
         let size = encoder.follow_plan(plan).ok()?;
         let len = encoder.codewords.len();
         encoder.add_padding(size);
@@ -491,24 +481,10 @@ fn for_each_mode_list(
 /// Can a plan have this ASCII part if ASCII is not enabled?
 ///
 /// Only EDIFACT can do this, and only for the last four characters.
-fn is_ascii_end_of_edifact(modes: &[EncodationType]) -> bool {
-    match modes.iter().position(EncodationType::is_ascii) {
-        None => true,
-        Some(0) => false,
-        Some(start) => {
-            modes[start - 1] == EncodationType::Edifact
-                && modes.len() - start <= 4
-                && modes[start..].iter().all(EncodationType::is_ascii)
-        }
-    }
-}
-
-/// Does the plan switch to EDIFACT, but only to go to ASCII at the same position?
-///
-/// The plan can need this if ASCII is not enabled, but the encoder cannot write it.
-fn has_empty_edifact_run(plan: &[(usize, EncodationType)]) -> bool {
-    plan.windows(2)
-        .any(|pair| pair[0] == (pair[1].0, EncodationType::Edifact) && pair[1].1.is_ascii())
+fn is_short_ascii_end(modes: &[EncodationType]) -> bool {
+    let is_not_ascii = |mode: &EncodationType| !mode.is_ascii();
+    let before = modes.iter().take_while(|mode| is_not_ascii(mode)).count();
+    modes.len() - before <= 4 && !modes[before..].iter().any(is_not_ascii)
 }
 
 /// Few characters in a small symbol, so that most inputs are close to the end of data rules.
@@ -566,19 +542,14 @@ proptest! {
 
         let mut best = None;
         for_each_mode_list(&modes, data.len(), |list| {
-            if enabled.contains(EncodationType::Ascii) || is_ascii_end_of_edifact(list) {
-                let len = encode_with_modes(input, &symbols, list);
+            if enabled.contains(EncodationType::Ascii) || is_short_ascii_end(list) {
+                let len = encode_with_modes(input, &symbols, enabled, list);
                 best = best.into_iter().chain(len).min();
             }
         });
 
-        let cost = boundary::optimize_cost(data, written, &symbols, enabled)
+        let cost = optimize_cost(data, written, &symbols, enabled)
             .map(|cost| written + cost);
-        let plan = boundary::optimize(data, written, &symbols, enabled);
-        if plan.is_some_and(|plan| has_empty_edifact_run(&plan)) {
-            prop_assert!(best.is_none_or(|best| cost.unwrap() <= best));
-        } else {
-            prop_assert_eq!(cost, best);
-        }
+        prop_assert_eq!(cost, best);
     }
 }

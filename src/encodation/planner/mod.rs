@@ -2,25 +2,36 @@
 //!
 //! It is almost decoupled from the rest of the crate. You can use this
 //! to decide at any point in the input to which encodation mode to switch.
+pub(super) mod boundary;
+
+pub(crate) use boundary::optimize;
+#[cfg(test)]
+pub(crate) use boundary::optimize_cost;
+
+// The search that was used before. Only tests use it.
+#[cfg(test)]
 mod ascii;
+#[cfg(test)]
 mod base256;
 #[cfg(test)]
-pub(super) mod boundary;
 mod c40;
+#[cfg(test)]
 mod edifact;
-mod text;
-mod x12;
-
+#[cfg(test)]
 mod frac;
+#[cfg(test)]
 mod generic;
-mod shortest_path;
+#[cfg(test)]
+pub(super) mod shortest_path;
+#[cfg(test)]
+mod text;
+#[cfg(test)]
+mod x12;
+#[cfg(test)]
 use frac::Frac;
 
-use super::InputChar;
-
-pub(crate) use shortest_path::optimize;
 #[cfg(test)]
-pub(crate) use shortest_path::{exhaustive_cost, optimize_cost};
+use super::InputChar;
 
 /// Wrap plain bytes as [`InputChar`]s for tests.
 #[cfg(test)]
@@ -28,6 +39,7 @@ pub(super) fn input(bytes: &[u8]) -> alloc::vec::Vec<InputChar> {
     crate::data::bytes_to_input(bytes)
 }
 
+#[cfg(test)]
 trait ContextInformation: Clone {
     fn symbol_size_left(&self, extra_chars: usize) -> Option<usize>;
 
@@ -50,6 +62,7 @@ trait ContextInformation: Clone {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 struct StepResult {
     /// Signals that nothing was done, planer is at the end of input.
@@ -58,6 +71,7 @@ struct StepResult {
     unbeatable: bool,
 }
 
+#[cfg(test)]
 trait Plan: Clone {
     type Context;
 
