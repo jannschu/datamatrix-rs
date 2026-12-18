@@ -737,6 +737,16 @@ fn size_strategy() -> impl Strategy<Value = SymbolSize> {
     prop::sample::select(enum_iterator::all::<SymbolSize>().collect::<Vec<_>>())
 }
 
+/// If the decoder reports a success, then the result must be a valid symbol.
+#[cfg(test)]
+fn check_result(received: &[u8], size: SymbolSize) -> Result<(), TestCaseError> {
+    let mut decoded = received.to_vec();
+    if decode(&mut decoded, size).is_ok() {
+        prop_assert_eq!(&with_ecc(decoded.clone(), size), &decoded);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 proptest! {
     /// Each block of each symbol size can have errors up to the limit of the code.
@@ -761,5 +771,30 @@ proptest! {
         }
         prop_assert_eq!(decode(&mut received, size), Ok(()));
         prop_assert_eq!(received, codewords);
+    }
+
+    /// Codewords come from scanned symbols, so no input may cause a panic.
+    #[test]
+    fn random_codewords(
+        size in size_strategy(),
+        codewords in proptest::collection::vec(any::<u8>(), 2178),
+    ) {
+        check_result(&codewords[..size.num_codewords()], size)?;
+    }
+
+    /// Zeros in the syndromes lead to the special cases of the Levinson-Durbin algorithm.
+    /// They are rare in random codewords.
+    #[test]
+    fn random_syndromes(
+        size in size_strategy(),
+        block in any::<prop::sample::Index>(),
+        syndromes in proptest::collection::vec(
+            prop_oneof![3 => Just(GF(0)), 1 => Just(GF(1)), 1 => any::<u8>().prop_map(GF)],
+            68,
+        ),
+    ) {
+        let setup = size.block_setup();
+        let block = block.index(setup.num_ecc_blocks);
+        check_result(&symbol_with_syndromes(size, block, &syndromes), size)?;
     }
 }
