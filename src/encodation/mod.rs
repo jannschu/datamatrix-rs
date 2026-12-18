@@ -380,17 +380,17 @@ impl<'a> GenericDataEncoder<'a> {
             self.enabled_modes,
         )
         .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
-        self.follow_plan(plan)
+        self.follow_plan(plan.switches())
     }
 
-    /// Run the encoders with the mode switches from `plan`.
+    /// Run the encoders with these mode switches.
     ///
-    /// See [`planner::optimize`] for the format of the plan.
+    /// See [`planner::Plan::switches`] for the format.
     fn follow_plan(
         &mut self,
-        plan: Vec<(usize, EncodationType)>,
+        switches: Vec<(usize, EncodationType)>,
     ) -> Result<SymbolSize, DataEncodingError> {
-        self.planned_switches = plan;
+        self.planned_switches = switches;
 
         let mut no_write_run = 0;
         while self.has_more_characters() {

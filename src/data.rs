@@ -188,6 +188,7 @@ pub fn encodation_plan(
     enabled_modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<Vec<(usize, EncodationType)>> {
     optimize(&bytes_to_input(data), 0, symbol_list, enabled_modes.into())
+        .map(|plan| plan.switches())
 }
 
 /// Try to convert an UTF-8 encoded string to Latin 1.

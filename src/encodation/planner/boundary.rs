@@ -15,6 +15,7 @@
 use alloc::{vec, vec::Vec};
 use flagset::FlagSet;
 
+use super::{Plan, Run};
 use crate::{
     encodation::{InputChar, ascii, c40, edifact, encodation_type::EncodationType, text, x12},
     symbol_size::SymbolList,
@@ -42,17 +43,16 @@ const EDIFACT_EXIT: [usize; 4] = [1, 2, 3, 3];
 /// `written` is the number of codewords that are already in the symbol. The mode before
 /// `data` is ASCII, also if it is not enabled.
 ///
-/// The plan lists the mode switches, each with the number of characters that are left at
-/// this point. The last entry has 0 characters left and the mode at the end. The result is
-/// `None` if the enabled modes cannot encode the data or if no symbol is large enough.
+/// The result is `None` if the enabled modes cannot encode the data or if no symbol is
+/// large enough.
 pub(crate) fn optimize(
     data: &[InputChar],
     written: usize,
     symbol_list: &SymbolList,
     enabled_modes: FlagSet<EncodationType>,
-) -> Option<Vec<(usize, EncodationType)>> {
+) -> Option<Plan> {
     let (table, end) = Table::search(data, written, symbol_list, enabled_modes)?;
-    Some(table.switches(&end))
+    Some(table.plan(&end))
 }
 
 /// Number of data codewords that the plan of [`optimize`] needs, without `written`.
@@ -64,7 +64,7 @@ pub(crate) fn optimize_cost(
     enabled_modes: FlagSet<EncodationType>,
 ) -> Option<usize> {
     let (_, end) = Table::search(data, written, symbol_list, enabled_modes)?;
-    Some(end.codewords - written)
+    Some(end.finish.codewords - written)
 }
 
 /// What the search must know at a position to continue from there.
@@ -191,23 +191,33 @@ impl PackedEntry {
     }
 }
 
+/// How a mode encodes the rest of the data.
+#[derive(Debug, Clone, Copy)]
+struct Finish {
+    /// All codewords before the padding, also those from before the search.
+    codewords: usize,
+    /// Number of characters at the end that are encoded in ASCII.
+    ascii_rest: usize,
+    /// Is there an UNLATCH or the length of the Base256 run? See [`Run::explicit_end`].
+    explicit_end: bool,
+}
+
 /// The end of a complete plan.
 #[derive(Debug, Clone, Copy)]
 struct End {
-    /// All codewords before the padding, also those from before the search.
-    codewords: usize,
+    finish: Finish,
     highest_mode: usize,
     switches: usize,
     /// The last entry of the plan. The mode encodes the rest from there.
     last: (usize, State),
-    /// Number of characters at the end for which the plan switches to ASCII, although
-    /// ASCII is not enabled.
-    ascii_rest: usize,
+    /// Does the plan switch to ASCII for the last characters, although ASCII is not
+    /// enabled? If not, the end of data rules of the last mode use ASCII for them.
+    ascii_is_switch: bool,
 }
 
 impl End {
     fn key(&self) -> (usize, usize, usize) {
-        (self.codewords, self.highest_mode, self.switches)
+        (self.finish.codewords, self.highest_mode, self.switches)
     }
 }
 
@@ -294,13 +304,13 @@ impl<'a> Table<'a> {
     }
 
     /// Use a complete plan if it is better than the best one so far.
-    fn offer_end(&mut self, last: (usize, State), entry: &Entry, codewords: usize) {
+    fn offer_end(&mut self, last: (usize, State), entry: &Entry, finish: Finish) {
         let end = End {
-            codewords,
+            finish,
             highest_mode: entry.highest_mode,
             switches: entry.switches,
             last,
-            ascii_rest: 0,
+            ascii_is_switch: false,
         };
         self.use_if_better(end);
     }
@@ -452,10 +462,8 @@ impl<'a> Table<'a> {
                     State::Ascii,
                     entry.switch_to_ascii(from, full_triples + 3),
                 );
-            } else if let Some(codewords) =
-                self.finish_c40(entry.codewords + full_triples, open, ch)
-            {
-                self.offer_end(from, entry, codewords);
+            } else if let Some(finish) = self.finish_c40(entry.codewords + full_triples, open, ch) {
+                self.offer_end(from, entry, finish);
             }
         }
     }
@@ -516,11 +524,15 @@ impl<'a> Table<'a> {
             let codewords = entry.codewords + exit + ascii::encoding_size(ascii_rest);
             if let Some(codewords) = self.if_it_fits(codewords) {
                 self.use_if_better(End {
-                    codewords,
+                    finish: Finish {
+                        codewords,
+                        ascii_rest: ascii_rest.len(),
+                        explicit_end: true,
+                    },
                     highest_mode: entry.highest_mode,
                     switches: entry.switches + 1,
                     last: (position, State::Edifact),
-                    ascii_rest: ascii_rest.len(),
+                    ascii_is_switch: true,
                 });
             }
         }
@@ -551,60 +563,83 @@ impl<'a> Table<'a> {
         };
         let rest = &self.data[position..];
         let written = entry.codewords;
-        let codewords = match state {
-            State::Ascii => self.if_it_fits(written),
-            State::C40 | State::Text => {
-                // Here the rest is empty or two digits
-                let written = written + ascii::encoding_size(rest);
-                self.with_unlatch_for_padding(written)
-            }
+        let finish = match state {
+            State::Ascii => self.if_it_fits(written).map(|codewords| Finish {
+                codewords,
+                ascii_rest: 0,
+                explicit_end: true,
+            }),
+            // Here the rest is empty or two digits
+            State::C40 | State::Text => self.finish_at_boundary(written, rest),
             State::X12 => self.finish_x12(written, rest),
             State::Edifact => self.finish_edifact(written, rest),
-            State::Base256Short => self.if_it_fits(written),
+            State::Base256Short => self.finish_base256_short(written),
             State::Base256Long => self.finish_base256_long(written, position - entry.run_start),
         };
-        if let Some(codewords) = codewords {
-            self.offer_end((position, state), &entry, codewords);
+        if let Some(finish) = finish {
+            self.offer_end((position, state), &entry, finish);
         }
     }
 
     /// Finish C40 or Text with one or two `open` values.
     ///
     /// The full triples are in `written`, and `last` is the last character.
-    fn finish_c40(&self, written: usize, open: usize, last: InputChar) -> Option<usize> {
+    fn finish_c40(&self, written: usize, open: usize, last: InputChar) -> Option<Finish> {
         let free = self.symbol_list.space_left_for(written + open)? + open;
         let ascii_size = ascii::encoding_size(&[last]);
         match (open, free) {
-            // UNLATCH, then the last character in ASCII
-            (1, 2) if ascii_size == 1 => Some(written + 2),
-            // the last character in ASCII, without UNLATCH
-            (1, 1) if ascii_size == 1 => Some(written + 1),
+            // the last character in ASCII, with UNLATCH if two codewords are free
+            (1, 1 | 2) if ascii_size == 1 => Some(Finish {
+                codewords: written + free,
+                ascii_rest: 1,
+                explicit_end: free == 2,
+            }),
             // fill up the triple
-            _ => self.with_unlatch_for_padding(written + 2),
+            _ => self.finish_at_boundary(written + 2, &[]),
         }
+    }
+
+    /// Finish C40, Text or X12 with no group open. The rest is encoded in ASCII.
+    ///
+    /// The UNLATCH is missing only if there is no space for it. Without a rest, this is
+    /// the UNLATCH for the padding, which needs ASCII.
+    fn finish_at_boundary(&self, written: usize, rest: &[InputChar]) -> Option<Finish> {
+        let codewords = written + ascii::encoding_size(rest);
+        let free = self.symbol_list.space_left_for(codewords)?;
+        Some(Finish {
+            codewords: codewords + usize::from(free > 0),
+            ascii_rest: rest.len(),
+            explicit_end: free > 0,
+        })
     }
 
     /// Finish X12 with at most two characters left. They are encoded in ASCII.
-    fn finish_x12(&self, written: usize, rest: &[InputChar]) -> Option<usize> {
+    fn finish_x12(&self, written: usize, rest: &[InputChar]) -> Option<Finish> {
         let ascii_size = ascii::encoding_size(rest);
-        if ascii_size == 0 {
-            return self.with_unlatch_for_padding(written);
+        if ascii_size <= 1 {
+            return self.finish_at_boundary(written, rest);
         }
-        if ascii_size == 1 && self.symbol_list.space_left_for(written + 1)? == 0 {
-            return Some(written + 1);
-        }
-        self.if_it_fits(written + 1 + ascii_size)
+        // More than one codeword always needs the UNLATCH
+        Some(Finish {
+            codewords: self.if_it_fits(written + 1 + ascii_size)?,
+            ascii_rest: rest.len(),
+            explicit_end: true,
+        })
     }
 
     /// Finish EDIFACT with at most four characters left.
-    fn finish_edifact(&self, written: usize, rest: &[InputChar]) -> Option<usize> {
+    fn finish_edifact(&self, written: usize, rest: &[InputChar]) -> Option<Finish> {
         // ASCII without UNLATCH, if at most two codewords are free. This also works
         // for control characters.
         let ascii_size = ascii::encoding_size(rest);
         if ascii_size <= 2 {
             let free = self.symbol_list.space_left_for(written + ascii_size)? + ascii_size;
             if free <= 2 {
-                return Some(written + ascii_size);
+                return Some(Finish {
+                    codewords: written + ascii_size,
+                    ascii_rest: rest.len(),
+                    explicit_end: false,
+                });
             }
         }
         // One last group. It always has space for the UNLATCH, because one or two
@@ -615,20 +650,36 @@ impl<'a> Table<'a> {
         match rest.len() {
             // a full group, `step_edifact` reads it
             4 => None,
-            read => self.if_it_fits(written + EDIFACT_EXIT[read]),
+            read => Some(Finish {
+                codewords: self.if_it_fits(written + EDIFACT_EXIT[read])?,
+                ascii_rest: 0,
+                explicit_end: true,
+            }),
         }
     }
 
+    /// Finish a Base256 run with one length byte in `written`.
+    fn finish_base256_short(&self, written: usize) -> Option<Finish> {
+        Some(Finish {
+            codewords: written,
+            ascii_rest: 0,
+            // If the run fills the symbol, then the length byte is 0
+            explicit_end: self.symbol_list.space_left_for(written)? > 0,
+        })
+    }
+
     /// Finish a Base256 run with two length bytes in `written`.
-    fn finish_base256_long(&self, written: usize, run: usize) -> Option<usize> {
+    fn finish_base256_long(&self, written: usize, run: usize) -> Option<Finish> {
         // If the run fills the symbol, then one length byte with a 0 is sufficient
-        if self.symbol_list.space_left_for(written - 1)? == 0 {
-            Some(written - 1)
-        } else if run <= BASE256_MAX_RUN {
-            Some(written)
-        } else {
-            None
+        let fills_symbol = self.symbol_list.space_left_for(written - 1)? == 0;
+        if !fills_symbol && run > BASE256_MAX_RUN {
+            return None;
         }
+        Some(Finish {
+            codewords: written - usize::from(fills_symbol),
+            ascii_rest: 0,
+            explicit_end: !fills_symbol,
+        })
     }
 
     fn if_it_fits(&self, codewords: usize) -> Option<usize> {
@@ -637,44 +688,51 @@ impl<'a> Table<'a> {
             .map(|_| codewords)
     }
 
-    /// Add an UNLATCH if the symbol has space left, because padding needs ASCII.
-    fn with_unlatch_for_padding(&self, codewords: usize) -> Option<usize> {
-        let free = self.symbol_list.space_left_for(codewords)?;
-        Some(codewords + usize::from(free > 0))
-    }
-
-    /// Follow the links back to the start and list the mode switches.
-    ///
-    /// See [`optimize`] for the format.
-    fn switches(&self, end: &End) -> Vec<(usize, EncodationType)> {
-        let mut switches = if end.ascii_rest > 0 {
-            vec![
-                (0, EncodationType::Ascii),
-                (end.ascii_rest, EncodationType::Ascii),
-            ]
-        } else {
-            vec![(0, end.last.1.mode())]
-        };
-        let mut later_position = None;
-        let mut add = |position: usize, state: State| {
-            // Two switches at the same position are ASCII between two other modes. Only
-            // the later one has an effect.
-            if later_position != Some(position) {
-                switches.push((self.data.len() - position, state.mode()));
-                later_position = Some(position);
-            }
-        };
-        let (mut position, mut state) = end.last;
-        while let Some((previous_position, previous_state)) =
-            self.get(position, state).and_then(|entry| entry.previous)
-        {
-            if previous_state.mode() != state.mode() {
-                add(position, state);
-            }
-            (position, state) = (previous_position, previous_state);
+    /// Follow the links back to the start and collect the runs.
+    fn plan(&self, end: &End) -> Plan {
+        let Finish {
+            ascii_rest,
+            mut explicit_end,
+            ..
+        } = end.finish;
+        let mut runs = vec![];
+        if end.ascii_is_switch {
+            runs.push(Run {
+                mode: EncodationType::Ascii,
+                len: ascii_rest,
+                explicit_end: true,
+            });
         }
-        switches.reverse();
-        switches
+        // The end of the run that is active at `position`
+        let mut run_end = self.data.len() - ascii_rest;
+        let (mut position, mut state) = end.last;
+        loop {
+            let previous = self.get(position, state).and_then(|entry| entry.previous);
+            let mode = state.mode();
+            if previous.is_none_or(|(_, state)| state.mode() != mode) {
+                let len = run_end - position;
+                // ASCII without characters is only the way between two other modes
+                if len > 0 || !mode.is_ascii() {
+                    runs.push(Run {
+                        mode,
+                        len,
+                        explicit_end,
+                    });
+                }
+                // All runs before the last one have data after them
+                explicit_end = true;
+                run_end = position;
+            }
+            match previous {
+                Some(previous) => (position, state) = previous,
+                None => break,
+            }
+        }
+        runs.reverse();
+        Plan {
+            runs,
+            ascii_rest: if end.ascii_is_switch { 0 } else { ascii_rest },
+        }
     }
 }
 
@@ -693,12 +751,14 @@ fn cost(
     optimize_cost(data, written, symbols, modes.into())
 }
 
+/// The mode switches of the best plan.
 #[cfg(test)]
-fn plan(
+fn switches(
     data: &[u8],
     modes: impl Into<FlagSet<EncodationType>>,
 ) -> Option<Vec<(usize, EncodationType)>> {
-    optimize(&super::input(data), 0, &SymbolList::default(), modes.into())
+    let plan = optimize(&super::input(data), 0, &SymbolList::default(), modes.into())?;
+    Some(plan.switches())
 }
 
 /// One value is open at the end and one codeword is free in the symbol with 43
@@ -721,7 +781,7 @@ fn test_c40_one_value_left_at_next_symbol() {
 fn test_empty_without_ascii() {
     let modes = EncodationType::C40 | EncodationType::Base256;
     assert_eq!(cost(&[], 2, &SymbolList::default(), modes), Some(0));
-    assert_eq!(plan(b"", modes), Some(vec![(0, EncodationType::Ascii)]));
+    assert_eq!(switches(b"", modes), Some(vec![(0, EncodationType::Ascii)]));
 }
 
 /// The largest symbol has 1558 codewords. A run with 1556 bytes fills it, because it
@@ -733,9 +793,13 @@ fn test_base256_fills_largest_symbol() {
         let data = vec![0x80; len];
         let cost = cost(&super::input(&data), 0, &symbols, EncodationType::all());
         assert_eq!(cost, expected, "{len} bytes");
-        let switches =
+        let expected =
             expected.map(|_| vec![(len, EncodationType::Base256), (0, EncodationType::Base256)]);
-        assert_eq!(plan(&data, EncodationType::all()), switches, "{len} bytes");
+        assert_eq!(
+            switches(&data, EncodationType::all()),
+            expected,
+            "{len} bytes"
+        );
     }
 }
 
@@ -804,7 +868,7 @@ fn test_edifact_ends_in_ascii() {
 
     let ends_in_ascii = |data: &[u8], left| {
         let expected = vec![(data.len(), Edifact), (left, Ascii), (0, Ascii)];
-        assert_eq!(plan(data, Edifact), Some(expected), "{data:?}");
+        assert_eq!(switches(data, Edifact), Some(expected), "{data:?}");
     };
     ends_in_ascii(b"aaa", 3);
     ends_in_ascii(b"AAAAaaaa", 4);
@@ -828,8 +892,86 @@ fn test_switches() {
     ];
     for (data, expected) in cases {
         let modes = Ascii | C40 | Text;
-        assert_eq!(plan(data, modes).as_deref(), Some(expected), "{data:?}");
+        assert_eq!(switches(data, modes).as_deref(), Some(expected), "{data:?}");
     }
+}
+
+/// If the end of data rules of C40 encode the last character in ASCII, this is not a switch.
+#[test]
+fn test_switches_with_ascii_rest() {
+    use EncodationType::*;
+    assert_eq!(switches(b"AAAA", C40), Some(vec![(4, C40), (0, C40)]));
+}
+
+/// One case for each way to end a mode. The symbols have space for 3, 5, 8, 10, 12 and more
+/// codewords.
+#[test]
+fn test_runs_at_the_end() {
+    use EncodationType::*;
+    type Runs<'a> = &'a [(EncodationType, usize, bool)];
+    let check = |data: &[u8], modes, runs: Runs, ascii_rest| {
+        let modes: FlagSet<EncodationType> = modes;
+        let plan = optimize(&super::input(data), 0, &SymbolList::default(), modes);
+        let runs = runs
+            .iter()
+            .map(|&(mode, len, explicit_end)| Run {
+                mode,
+                len,
+                explicit_end,
+            })
+            .collect();
+        assert_eq!(plan, Some(Plan { runs, ascii_rest }), "{data:?}");
+    };
+    check(b"", Ascii.into(), &[], 0);
+    check(b"ab", Ascii.into(), &[(Ascii, 2, true)], 0);
+
+    // C40 with no open value: the symbol is full, or it needs the UNLATCH for padding
+    check(b"AAA", C40.into(), &[(C40, 3, false)], 0);
+    check(b"AAAAAAAAA", C40.into(), &[(C40, 9, true)], 0);
+    // two digits in ASCII
+    check(b"AAA12", C40.into(), &[(C40, 3, true)], 2);
+    check(b"AAAAAAAAA12", C40.into(), &[(C40, 9, false)], 2);
+    // two open values
+    check(b"AA", C40.into(), &[(C40, 2, false)], 0);
+    check(b"AAAAAAAA!", Text | C40, &[(C40, 8, false)], 1);
+    // one open value: the last character in ASCII, with and without UNLATCH
+    check(b"AAAA", C40.into(), &[(C40, 3, true)], 1);
+    check(b"AAAAAAAAAA", C40.into(), &[(C40, 9, false)], 1);
+    check(b"AB!", C40.into(), &[(C40, 2, true)], 1);
+    check(b"aaaa", Text.into(), &[(Text, 3, true)], 1);
+    // the last character needs two codewords in ASCII
+    check(b"\x8b", C40.into(), &[(C40, 1, false)], 0);
+
+    check(b"AAA", X12.into(), &[(X12, 3, false)], 0);
+    check(b"AAAAAAAAA", X12.into(), &[(X12, 9, true)], 0);
+    check(b"AAAAAAAAAA", X12.into(), &[(X12, 9, false)], 1);
+    check(b"AAAAA", X12.into(), &[(X12, 3, true)], 2);
+
+    // at most two codewords are free
+    check(b"AAAA", Edifact.into(), &[(Edifact, 4, false)], 0);
+    check(b"AA", Edifact.into(), &[(Edifact, 0, false)], 2);
+    check(b"AAA", Edifact.into(), &[(Edifact, 3, true)], 0);
+    // a switch to ASCII, although it is not enabled
+    check(
+        b"aaa",
+        Edifact.into(),
+        &[(Edifact, 0, true), (Ascii, 3, true)],
+        0,
+    );
+
+    // the run fills the symbol or not, with one or two length bytes
+    for (len, explicit_end) in [(1, false), (2, true), (277, true), (278, false)] {
+        let runs = [(Base256, len, explicit_end)];
+        check(&vec![0x80; len], Base256.into(), &runs, 0);
+    }
+
+    // a run before another one always tells where it ends
+    check(
+        b"AAAAAAAAAAAAaaaaaaaaaaaa",
+        C40 | Text,
+        &[(C40, 12, true), (Text, 12, true)],
+        0,
+    );
 }
 
 /// The number of codewords where the group position matters.
@@ -880,11 +1022,11 @@ fn test_long_base256_runs() {
             assert_eq!(cost(&input, 0, &symbols, all), expected, "{message}");
 
             // the encoder must be able to follow the plan
-            let Some(plan) = plan(&data, all) else {
+            let Some(switches) = switches(&data, all) else {
                 continue;
             };
             let mut encoder = GenericDataEncoder::with_size(&input, &symbols, all);
-            let symbol = encoder.follow_plan(plan).unwrap();
+            let symbol = encoder.follow_plan(switches).unwrap();
             assert_eq!(Some(encoder.codewords.len()), expected, "{message}");
             encoder.add_padding(symbol);
             let decoded = crate::data::decode_data(&encoder.codewords);

@@ -206,10 +206,10 @@ fn ends(
         codewords,
     } = plan;
     let end = match mode {
-        EncodationType::Ascii if rest.is_empty() => table.if_it_fits(codewords),
+        EncodationType::Ascii if rest.is_empty() => return [table.if_it_fits(codewords), None],
         EncodationType::C40 | EncodationType::Text if open == 0 => {
             if rest.is_empty() || is_digit_pair(rest) {
-                table.with_unlatch_for_padding(codewords + ascii::encoding_size(rest))
+                table.finish_at_boundary(codewords, rest)
             } else {
                 None
             }
@@ -225,7 +225,7 @@ fn ends(
             if second_length_byte(open) == 1 {
                 table.finish_base256_long(codewords + 1, open)
             } else {
-                table.if_it_fits(codewords)
+                table.finish_base256_short(codewords)
             }
         }
         _ => None,
@@ -236,5 +236,5 @@ fn ends(
     let end_in_ascii = edifact_ends_in_ascii
         .then(|| codewords + EDIFACT_EXIT[open] + ascii::encoding_size(rest))
         .and_then(|codewords| table.if_it_fits(codewords));
-    [end, end_in_ascii]
+    [end.map(|finish| finish.codewords), end_in_ascii]
 }
