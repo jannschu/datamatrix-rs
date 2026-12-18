@@ -21,13 +21,16 @@
 //!    planner needs as many codewords as a search that keeps all plans.
 //! 6. `boundary_search_finds_best_encoding` — the planner needs as many codewords as
 //!    the best of all possible plans, which the encoder tries one after the other.
+//! 7. `writer_follows_plan` — the writer can write every plan, with the number of codewords
+//!    that the planner expects.
 
 use alloc::vec::Vec;
 
 use flagset::FlagSet;
 use proptest::prelude::*;
 
-use super::planner::{boundary::exact::exact_cost, optimize_cost};
+use super::planner::{boundary::exact::exact_cost, optimize, optimize_cost};
+use super::writer::write_plan;
 use super::{EncodationType, GenericDataEncoder, InputChar};
 use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
@@ -307,6 +310,19 @@ fn mixed_input_strategy() -> impl Strategy<Value = Vec<InputChar>> {
     })
 }
 
+/// Check that the codewords give the input again, also with ECI and macros.
+fn check_decoding(input: &[InputChar], codewords: &[u8]) -> Result<(), TestCaseError> {
+    let (output, mut spans) = crate::decodation::decode_data_with_eci(codewords).unwrap();
+    if matches!(codewords.first(), Some(&(super::MACRO05 | super::MACRO06))) {
+        // the decoder adds a span for the trailer if there are others
+        spans.pop();
+    }
+    let data = without_leading_fnc1(input);
+    prop_assert_eq!(output, expected_decoding(data));
+    prop_assert_eq!(spans, expected_eci_spans(data));
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(4096))]
 
@@ -330,15 +346,40 @@ proptest! {
         }
 
         if let Ok((codewords, _)) = result {
-            let (output, mut spans) =
-                crate::decodation::decode_data_with_eci(&codewords).unwrap();
-            if [super::MACRO05, super::MACRO06].contains(&codewords[0]) {
-                // the decoder adds a span for the trailer if there are others
-                spans.pop();
-            }
-            let data = without_leading_fnc1(&input);
-            prop_assert_eq!(output, expected_decoding(data));
-            prop_assert_eq!(spans, expected_eci_spans(data));
+            check_decoding(&input, &codewords)?;
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// The writer can write every plan and needs the number of codewords that the planner
+    /// expects. The result must be the input again.
+    #[test]
+    fn writer_follows_plan(
+        input in prop_oneof![mixed_input_strategy(), tiny_input_strategy()],
+        mask in 1u8..64,
+        symbols in prop_oneof![symbols_strategy(), small_symbols_strategy()],
+        use_macros in any::<bool>(),
+    ) {
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let mut encoder = GenericDataEncoder::with_size(&input, &symbols, modes);
+        if use_macros {
+            encoder.use_macro_if_possible();
+        }
+        let (data, written) = (encoder.data, encoder.codewords.len());
+        if let Some(plan) = optimize(data, written, &symbols, modes) {
+            let len = plan.runs.iter().map(|run| run.len).sum::<usize>() + plan.ascii_rest;
+            prop_assert_eq!(len, data.len());
+
+            write_plan(&mut encoder.codewords, data, &plan).unwrap();
+            let cost = optimize_cost(data, written, &symbols, modes);
+            prop_assert_eq!(Some(encoder.codewords.len() - written), cost);
+
+            // The decoder needs the padding to find the end of the last run
+            encoder.add_padding(encoder.symbol_for(0).unwrap());
+            check_decoding(&input, &encoder.codewords)?;
         }
     }
 }

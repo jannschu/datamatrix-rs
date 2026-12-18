@@ -7,7 +7,7 @@ pub(crate) fn is_native_x12(ch: InputChar) -> bool {
     )
 }
 
-fn enc(ch: InputChar) -> Result<u8, DataEncodingError> {
+pub(super) fn enc(ch: InputChar) -> Result<u8, DataEncodingError> {
     Ok(match ch.byte()? {
         13 => 0,
         42 => 1,

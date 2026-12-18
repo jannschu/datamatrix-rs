@@ -1,7 +1,7 @@
 use super::{DataEncodingError, EncodingContext, InputChar, c40};
 use arrayvec::ArrayVec;
 
-fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
+pub(super) fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     let new_ch = match ch {
         // switch case
         ch @ b'A'..=b'Z' => ch - b'A' + b'a',

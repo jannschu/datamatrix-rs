@@ -25,7 +25,7 @@ use crate::{
 pub(crate) mod exact;
 
 #[cfg(test)]
-use crate::encodation::GenericDataEncoder;
+use crate::encodation::{GenericDataEncoder, writer::write_plan};
 #[cfg(test)]
 use pretty_assertions::assert_eq;
 
@@ -1021,13 +1021,16 @@ fn test_long_base256_runs() {
             let message = alloc::format!("{before} times `a`, {high} high bytes");
             assert_eq!(cost(&input, 0, &symbols, all), expected, "{message}");
 
-            // the encoder must be able to follow the plan
-            let Some(switches) = switches(&data, all) else {
+            // the encoder and the writer must be able to follow the plan
+            let Some(plan) = optimize(&input, 0, &symbols, all) else {
                 continue;
             };
             let mut encoder = GenericDataEncoder::with_size(&input, &symbols, all);
-            let symbol = encoder.follow_plan(switches).unwrap();
+            let symbol = encoder.follow_plan(plan.switches()).unwrap();
             assert_eq!(Some(encoder.codewords.len()), expected, "{message}");
+            let mut codewords = vec![];
+            write_plan(&mut codewords, &input, &plan).unwrap();
+            assert!(codewords == encoder.codewords, "{message}");
             encoder.add_padding(symbol);
             let decoded = crate::data::decode_data(&encoder.codewords);
             assert_eq!(decoded, Ok(data), "{message}");

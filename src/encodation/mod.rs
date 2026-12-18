@@ -21,6 +21,10 @@ mod tests;
 #[cfg(test)]
 mod proptests;
 
+// Only tests use it for now
+#[cfg(test)]
+mod writer;
+
 pub use encodation_type::EncodationType;
 
 pub(crate) const MACRO05: u8 = 236;

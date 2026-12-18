@@ -8,10 +8,10 @@ use pretty_assertions::assert_eq;
 
 use super::{DataEncodingError, EncodingContext, InputChar, ascii};
 
-const SHIFT1: u8 = 0;
-const SHIFT2: u8 = 1;
+pub(super) const SHIFT1: u8 = 0;
+pub(super) const SHIFT2: u8 = 1;
 const SHIFT3: u8 = 2;
-const UPPER_SHIFT: u8 = 30;
+pub(super) const UPPER_SHIFT: u8 = 30;
 /// FNC1 in the C40/Text Shift 2 set.
 const FNC1_SHIFT2: u8 = 27;
 
@@ -195,7 +195,7 @@ where
     handle_end(ctx, last_ch, buf)
 }
 
-fn to_vals<F>(buf: &mut ArrayVec<u8, 6>, ch: InputChar, low_ascii_write: F) -> usize
+pub(super) fn to_vals<F>(buf: &mut ArrayVec<u8, 6>, ch: InputChar, low_ascii_write: F) -> usize
 where
     F: Fn(&mut ArrayVec<u8, 6>, u8),
 {
