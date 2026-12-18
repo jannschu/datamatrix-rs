@@ -23,6 +23,8 @@
 //!    the best of all possible plans, which the encoder tries one after the other.
 //! 7. `writer_follows_plan` — the writer can write every plan, with the number of codewords
 //!    that the planner expects.
+//! 8. `writer_matches_encoders` — the writer gives the same codewords as the encoders that
+//!    follow the mode switches.
 
 use alloc::vec::Vec;
 
@@ -384,6 +386,49 @@ proptest! {
     }
 }
 
+/// The same as [`encode_input_internal`], but with the writer.
+fn encode_with_writer(
+    input: &[InputChar],
+    symbols: &SymbolList,
+    modes: FlagSet<EncodationType>,
+    use_macros: bool,
+) -> Option<(Vec<u8>, SymbolSize)> {
+    let mut encoder = GenericDataEncoder::with_size(input, symbols, modes);
+    if use_macros {
+        encoder.use_macro_if_possible();
+    }
+    let data = encoder.data;
+    let plan = optimize(data, encoder.codewords.len(), symbols, modes)?;
+    write_plan(&mut encoder.codewords, data, &plan).unwrap();
+    let size = encoder.symbol_for(0).unwrap();
+    encoder.add_padding(size);
+    Some((encoder.codewords, size))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16384))]
+
+    /// The writer gives the same symbol size and the same codewords as the other encoders,
+    /// also with the padding.
+    #[test]
+    fn writer_matches_encoders(
+        input in prop_oneof![
+            10 => mixed_input_strategy(),
+            10 => tiny_input_strategy(),
+            10 => short_runs_strategy().prop_map(|data| crate::data::bytes_to_input(&data)),
+            1 => long_run_strategy(),
+        ],
+        mask in prop_oneof![1u8..64, Just(63)],
+        symbols in prop_oneof![symbols_strategy(), small_symbols_strategy()],
+        use_macros in any::<bool>(),
+    ) {
+        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
+        let expected = encode_input_internal(&input, &symbols, modes, use_macros).ok();
+        let result = encode_with_writer(&input, &symbols, modes, use_macros);
+        prop_assert_eq!(result, expected);
+    }
+}
+
 /// Compare the search in `planner::boundary` with a search that keeps all plans.
 fn check_boundary_search(
     input: &[InputChar],
@@ -418,19 +463,25 @@ proptest! {
     }
 }
 
+/// About 250 bytes that only Base256 encodes well, with a few other characters around them.
+fn long_run_strategy() -> impl Strategy<Value = Vec<InputChar>> {
+    let other = || proptest::collection::vec(prop::sample::select(&b"aA0*\x80"[..]), 0..8);
+    let run = proptest::collection::vec(0x80u8..=0xff, 243..=251);
+    (other(), run, other()).prop_map(|(before, run, after)| {
+        crate::data::bytes_to_input(&[before, run, after].concat())
+    })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// Base256 needs a second length byte from 250 bytes on.
     #[test]
     fn boundary_search_is_exact_for_long_runs(
-        before in proptest::collection::vec(prop::sample::select(&b"aA0*\x80"[..]), 0..8),
-        run in proptest::collection::vec(0x80u8..=0xff, 243..=251),
-        after in proptest::collection::vec(prop::sample::select(&b"aA0*\x80"[..]), 0..8),
+        input in long_run_strategy(),
         mask in prop_oneof![Just(u8::MAX), any::<u8>()],
         symbols in symbols_strategy(),
     ) {
-        let input = crate::data::bytes_to_input(&[before, run, after].concat());
         let modes = modes_from_mask(mask) | EncodationType::Base256;
         check_boundary_search(&input, 0, &symbols, modes)?;
     }
