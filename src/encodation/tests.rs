@@ -178,6 +178,26 @@ fn test_c40_special_case_c() {
     );
 }
 
+/// One value is open and two codewords are free, but the last character needs two
+/// codewords in ASCII. Then there is no space for the Unlatch of case "c", so the rest
+/// of the character fills up the triple.
+#[test]
+fn test_c40_one_value_left_of_upper_shift() {
+    for (data, expected) in [
+        (&b"\x8b"[..], vec![230, 10, 241, 69, 7]),
+        (b"A\xa0", vec![230, 87, 199, 19, 7]),
+    ] {
+        let words = enc_mode(data, EncodationType::C40);
+        assert_eq!(words, expected);
+        assert_eq!(decode_data(&words).unwrap(), data);
+    }
+    // the same values in Text
+    assert_eq!(
+        enc_mode(b"\x8b", EncodationType::Text),
+        vec![239, 10, 241, 69, 7]
+    );
+}
+
 #[test]
 fn test_c40_special_case_d() {
     // case "d": Skip Unlatch and write last character in ASCII

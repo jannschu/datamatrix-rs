@@ -100,7 +100,7 @@ where
                 return Ok(());
             }
             // case c), explicit UNLATCH, rest ASCII
-            (2, 1) => {
+            (2, 1) if ascii::encoding_size(&[last_ch]) == 1 => {
                 ctx.push(super::UNLATCH);
                 ctx.set_ascii_until_end();
                 ctx.backup(1);

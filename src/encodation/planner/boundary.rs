@@ -576,7 +576,7 @@ impl<'a> Table<'a> {
         let ascii_size = ascii::encoding_size(&[last]);
         match (open, free) {
             // UNLATCH, then the last character in ASCII
-            (1, 2) => self.if_it_fits(written + 1 + ascii_size),
+            (1, 2) if ascii_size == 1 => Some(written + 2),
             // the last character in ASCII, without UNLATCH
             (1, 1) if ascii_size == 1 => Some(written + 1),
             // fill up the triple
