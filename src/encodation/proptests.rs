@@ -18,9 +18,8 @@
 //!    macro envelopes, and for modes without ASCII. Also makes sure that the
 //!    encoder finds a solution if plain ASCII is one.
 //! 5. `boundary_search_is_exact` and `boundary_search_is_exact_for_long_runs` — the
-//!    search that steps between group boundaries needs as many codewords as a search
-//!    that keeps all plans.
-//! 6. `boundary_search_finds_best_encoding` — the same search needs as many codewords as
+//!    planner needs as many codewords as a search that keeps all plans.
+//! 6. `boundary_search_finds_best_encoding` — the planner needs as many codewords as
 //!    the best of all possible plans, which the encoder tries one after the other.
 
 use alloc::vec::Vec;
@@ -28,7 +27,7 @@ use alloc::vec::Vec;
 use flagset::FlagSet;
 use proptest::prelude::*;
 
-use super::planner::{boundary::exact::exact_cost, optimize_cost, shortest_path};
+use super::planner::{boundary::exact::exact_cost, optimize_cost};
 use super::{EncodationType, GenericDataEncoder, InputChar};
 use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
@@ -171,29 +170,6 @@ fn short_runs_strategy() -> impl Strategy<Value = Vec<u8>> {
         data.truncate(16);
         data
     })
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
-    /// The old search removes plans early to be fast. This must not change the cost.
-    #[test]
-    fn pruning_keeps_the_best_plan(
-        data in short_runs_strategy(),
-        mask in prop_oneof![Just(u8::MAX), any::<u8>()],
-        symbols in prop_oneof![
-            Just(SymbolList::default()),
-            Just(SymbolList::with_extended_rectangles()),
-            Just(SymbolList::default().enforce_square()),
-        ],
-    ) {
-        let data = crate::data::bytes_to_input(&data);
-        let modes = modes_from_mask(mask);
-        let start = EncodationType::Ascii;
-        let cost = shortest_path::optimize_cost(&data, 0, start, &symbols, modes);
-        let best = shortest_path::exhaustive_cost(&data, 0, start, &symbols, modes);
-        prop_assert_eq!(cost, best);
-    }
 }
 
 proptest! {

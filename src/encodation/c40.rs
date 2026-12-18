@@ -49,18 +49,13 @@ pub(super) fn low_ascii_to_c40_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
     }
 }
 
-#[cfg(test)]
-pub(super) fn in_base_set(ch: InputChar) -> bool {
-    matches!(ch, InputChar::Byte(b' ' | b'0'..=b'9' | b'A'..=b'Z'))
-}
-
 pub(super) fn val_size(ch: InputChar) -> u8 {
     match ch {
         // FNC1 is encoded as Shift 2 + value, like a two-value punctuation char
         InputChar::Fnc1 => 2,
         InputChar::Byte(b) => val_size_byte(b),
         // ECI is not encodable in C40/Text; the planner refuses it before this
-        // is reached (see `planner::c40`). The arm keeps the match exhaustive.
+        // is reached (see `step_c40` there). The arm keeps the match exhaustive.
         InputChar::Eci(_) => 0,
     }
 }

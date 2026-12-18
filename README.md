@@ -16,10 +16,11 @@ encoding with the smallest possible number of codewords.
 The Data Matrix standard (ISO/IEC 16022:2006) contains a heuristic to decide
 which encoding modes to use, and in most cases that works. A straightforward
 implementation will not have linear runtime, though. This library instead casts
-the mode selection as a shortest path problem over the encodation modes and
-solves it with a forward sweep that keeps, after each input character, only the
-cheapest plan per mode (dominance pruning). This bounds the work per character
-by a constant and yields linear runtime.
+the mode selection as a shortest path problem over the encodation modes. Most
+modes write their codewords in groups, for example C40 writes two codewords for
+three characters. The encoder only compares plans between two groups, and there
+it keeps the shortest plan for each mode and position. This bounds the work per
+character by a constant and yields linear runtime.
 
 The optimizer is special about this implementation, most implementations use the
 heuristic. See the list of related projects below for credits and references to

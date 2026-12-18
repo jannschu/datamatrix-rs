@@ -156,17 +156,24 @@ pub(crate) fn encode_input_unpadded_len(
 
 /// Compute a plan for when to switch encodation types during data encoding.
 ///
-/// Returns `None` if the `data` does not fit into the given `symbol_size`.
+/// Returns `None` if the `data` does not fit into any symbol of the `symbol_list`, or if the
+/// enabled modes cannot encode it.
 /// Otherwise the function returns a vector of tuples `(usize, EncodationType)`
 /// which describe when to switch the mode. The first entry of the tuple
 /// is the number of input characters left at the point of the planned mode switch.
 /// For example, `(20, EncodationType::C40)` would mean that the mode shall be
 /// switched to C40 when only 20 characters remain to encode.
 ///
-/// The plan is chosen to obtain a minimal encoding size. If there are
-/// multiple solutions, a plan is picked by first filtering by the "complexity"
-/// of the modes, and then by the number of mode switches. If there is still
-/// more than one possibility the returned plan is an implementation detail.
+/// The encoding starts in ASCII, so there is no entry if the first characters are encoded in
+/// ASCII. The last entry always has 0 characters left and the mode at the end of the plan.
+///
+/// If ASCII is not enabled, the plan can still use it after EDIFACT for at most the last
+/// four characters. If it switches to EDIFACT only for this, then there are two entries with
+/// the same number of characters left.
+///
+/// The plan is chosen to obtain a minimal encoding size. If there are multiple
+/// solutions, the function prefers plans with less "complex" modes, and then plans
+/// with fewer mode switches. Which of them it returns is an implementation detail.
 ///
 /// # Example
 ///
