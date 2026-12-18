@@ -62,7 +62,7 @@ pub enum Segment<'a> {
 }
 
 /// The largest ECI number the symbology can encode (ISO/IEC 16022, 5.4).
-const MAX_ECI: u32 = 999999;
+pub(crate) const MAX_ECI: u32 = 999999;
 
 /// Flatten a segment slice into the encoder's internal character stream.
 ///

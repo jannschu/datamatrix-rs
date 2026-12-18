@@ -1,6 +1,7 @@
 //! Data decodation. This comes after error correction and visual detection.
 //!
 //! It performs the inverse of the `encodation` module.
+use super::data::MAX_ECI;
 use super::encodation::{
     EncodationType, MACRO_TRAIL, MACRO05, MACRO05_HEAD, MACRO06, MACRO06_HEAD, UNLATCH, ascii,
     edifact,
@@ -201,10 +202,17 @@ fn read_eci(mut data: Reader) -> Result<(Reader, u32), DataDecodingError> {
             if !matches!(ch3, 1..=254) {
                 return Err(DataDecodingError::UnexpectedCharacter("3rd after ECI", ch3));
             }
-            ch1 -= 192;
             ch2 -= 1;
             ch3 -= 1;
-            (ch1 as u32) * 64516 + (ch2 as u32) * 254 + ch3 as u32 + 16383
+            let eci = (ch1 - 192) as u32 * 64516 + (ch2 as u32) * 254 + ch3 as u32 + 16383;
+            // the codewords can express numbers up to 1048638
+            if eci > MAX_ECI {
+                return Err(DataDecodingError::UnexpectedCharacter(
+                    "ECI number above 999999",
+                    ch1,
+                ));
+            }
+            eci
         }
         _ => return Err(DataDecodingError::UnexpectedCharacter("1st after ECI", ch1)),
     };
@@ -581,6 +589,20 @@ fn test_read_eci() {
     assert_eq!(enc_dec(16382), 16382);
     assert_eq!(enc_dec(16383), 16383);
     assert_eq!(enc_dec(999999), 999999);
+}
+
+#[test]
+fn test_read_eci_above_maximum() {
+    let max = ascii::eci_codewords(999999);
+    assert_eq!(max[..], [ascii::ECI, 207, 63, 129]);
+    // 1000000, and the largest number that the codewords can express
+    for cw in [[207, 63, 130], [207, 254, 254]] {
+        let err = DataDecodingError::UnexpectedCharacter("ECI number above 999999", 207);
+        assert_eq!(read_eci(Reader(&cw, 0)), Err(err.clone()));
+        let data = [ascii::ECI, cw[0], cw[1], cw[2], b'A' + 1];
+        assert_eq!(decode_data(&data), Err(err.clone()));
+        assert_eq!(decode_str(&data), Err(err));
+    }
 }
 
 #[test]
