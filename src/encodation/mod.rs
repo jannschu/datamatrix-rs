@@ -373,7 +373,7 @@ impl<'a> GenericDataEncoder<'a> {
         self.codewords
             .reserve(self.upper_limit_for_number_of_codewords()?);
 
-        self.planned_switches = planner::optimize(
+        let plan = planner::optimize(
             self.data,
             self.codewords.len(),
             EncodationType::Ascii,
@@ -381,6 +381,17 @@ impl<'a> GenericDataEncoder<'a> {
             self.enabled_modes,
         )
         .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
+        self.follow_plan(plan)
+    }
+
+    /// Run the encoders with the mode switches from `plan`.
+    ///
+    /// See [`planner::optimize`] for the format of the plan.
+    fn follow_plan(
+        &mut self,
+        plan: Vec<(usize, EncodationType)>,
+    ) -> Result<SymbolSize, DataEncodingError> {
+        self.planned_switches = plan;
 
         let mut no_write_run = 0;
         while self.has_more_characters() {
