@@ -899,7 +899,6 @@ impl SymbolSize {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn num_codewords(&self) -> usize {
         let num_data = self.num_data_codewords();
         let setup = self.block_setup();

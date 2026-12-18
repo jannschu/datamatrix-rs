@@ -32,6 +32,8 @@ pub enum BitmapConversionError {
     DataSize,
     /// No symbol size was found matching the data size.
     SymbolSize,
+    /// The number of codewords does not match the symbol size.
+    CodewordCount,
 }
 
 impl core::fmt::Display for BitmapConversionError {
@@ -42,6 +44,7 @@ impl core::fmt::Display for BitmapConversionError {
             Self::ZeroWidth => "the width is zero",
             Self::DataSize => "the number of pixels does not match the width",
             Self::SymbolSize => "there is no symbol with this size",
+            Self::CodewordCount => "the number of codewords does not match the symbol size",
         })
     }
 }
@@ -496,12 +499,47 @@ impl IndexTraversal {
 }
 
 impl MatrixMap<bool> {
-    /// Create a MatrixMap and fills with codewords.
+    /// Create a matrix map from the codewords of a symbol.
+    ///
+    /// The codewords must include the error correction, see
+    /// [DataMatrix::codewords()](crate::DataMatrix::codewords). Codewords after
+    /// the end of the symbol are ignored.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are not enough codewords for the symbol size. Use
+    /// [try_from_codewords()](Self::try_from_codewords) to get an error instead.
     pub fn new_with_codewords(data: &[u8], symbol_size: SymbolSize) -> Self {
-        // FIXME: Should not panic if data is too short
+        let expected = symbol_size.num_codewords();
+        assert!(
+            data.len() >= expected,
+            "the symbol needs {expected} codewords, but there are only {}",
+            data.len()
+        );
         let mut m = Self::new(symbol_size);
         m.copy_from_codewords(data);
         m
+    }
+
+    /// Create a matrix map from the codewords of a symbol, or return an error if
+    /// their number does not match the symbol size.
+    ///
+    /// The codewords must include the error correction, see
+    /// [DataMatrix::codewords()](crate::DataMatrix::codewords).
+    ///
+    /// ```rust
+    /// # use datamatrix::{SymbolSize, placement::{BitmapConversionError, MatrixMap}};
+    /// let result = MatrixMap::try_from_codewords(&[1, 2, 3], SymbolSize::Square10);
+    /// assert_eq!(result, Err(BitmapConversionError::CodewordCount));
+    /// ```
+    pub fn try_from_codewords(
+        data: &[u8],
+        symbol_size: SymbolSize,
+    ) -> Result<Self, BitmapConversionError> {
+        if data.len() != symbol_size.num_codewords() {
+            return Err(BitmapConversionError::CodewordCount);
+        }
+        Ok(Self::new_with_codewords(data, symbol_size))
     }
 
     /// Copy the data from the codewords to the corresponding positions.

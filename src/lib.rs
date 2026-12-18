@@ -480,6 +480,29 @@ fn test_tile_placement_forth_and_back() {
 }
 
 #[test]
+fn test_number_of_codewords() {
+    use placement::BitmapConversionError::CodewordCount;
+    for size in SymbolList::all() {
+        let n = size.num_codewords();
+        let data = alloc::vec![0x5A; n + 1];
+        let map = MatrixMap::try_from_codewords(&data[..n], size).unwrap();
+        assert_eq!(map.codewords(), data[..n]);
+        for wrong in [0, n - 1, n + 1] {
+            let result = MatrixMap::try_from_codewords(&data[..wrong], size);
+            assert_eq!(result, Err(CodewordCount));
+        }
+        // additional codewords are ignored here
+        assert_eq!(MatrixMap::new_with_codewords(&data, size), map);
+    }
+}
+
+#[test]
+#[should_panic(expected = "the symbol needs 8 codewords, but there are only 7")]
+fn test_too_few_codewords() {
+    MatrixMap::new_with_codewords(&[0; 7], SymbolSize::Square10);
+}
+
+#[test]
 fn test_macro_str() {
     // A macro envelope whose content is non-Latin-1 needs a UTF-8 ECI. Since an
     // ECI changes the interpretation of the (default-interpretation) macro header
