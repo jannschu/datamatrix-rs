@@ -117,13 +117,15 @@ where
         if i >= n {
             return Err(ErrorDecodingError::ErrorsOutsideRange);
         }
-        let mut idx = (n - i - 1) * stride;
-        if idx < data.len() {
-            data[idx] = (GF(data[idx]) - *err).into();
+        // The stride applies to the data and error parts separately, because
+        // the length of `data` is not always a multiple of it.
+        let idx = n - i - 1;
+        let codeword = if idx < n_data {
+            &mut data[idx * stride]
         } else {
-            idx -= data.len();
-            error[idx] = (GF(error[idx]) - *err).into();
-        }
+            &mut error[(idx - n_data) * stride]
+        };
+        *codeword = (GF(*codeword) - *err).into();
     }
 
     Ok(())
@@ -636,5 +638,67 @@ proptest! {
                 prop_assert_eq!(&corrected, &codewords);
             }
         }
+    }
+}
+
+/// Return the data codewords with the error correction codewords.
+#[cfg(test)]
+fn with_ecc(mut data: Vec<u8>, size: SymbolSize) -> Vec<u8> {
+    data.truncate(size.num_data_codewords());
+    data.extend(crate::errorcode::encode_error(&data, size));
+    data
+}
+
+/// Return the index of the i-th error correction codeword of a block.
+#[cfg(test)]
+fn ecc_index(size: SymbolSize, block: usize, i: usize) -> usize {
+    size.num_data_codewords() + block + i * size.block_setup().num_ecc_blocks
+}
+
+/// The error correction codewords of symbols with more than one block are interleaved.
+#[test]
+fn test_errors_in_ecc_of_each_block() {
+    for size in enum_iterator::all::<SymbolSize>() {
+        let setup = size.block_setup();
+        let codewords = with_ecc((0..=255).cycle().take(2000).collect(), size);
+        let mut received = codewords.clone();
+        for block in 0..setup.num_ecc_blocks {
+            received[ecc_index(size, block, 0)] ^= 1;
+            received[ecc_index(size, block, setup.num_ecc_per_block - 1)] ^= 2;
+        }
+        assert_eq!(decode(&mut received, size), Ok(()), "{size:?}");
+        assert_eq!(received, codewords, "{size:?}");
+    }
+}
+
+#[cfg(test)]
+fn size_strategy() -> impl Strategy<Value = SymbolSize> {
+    prop::sample::select(enum_iterator::all::<SymbolSize>().collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+proptest! {
+    /// Each block of each symbol size can have errors up to the limit of the code.
+    #[test]
+    fn corrects_errors_in_all_sizes(
+        size in size_strategy(),
+        data in proptest::collection::vec(any::<u8>(), 1558),
+        errors in proptest::collection::vec((any::<prop::sample::Index>(), 1u8..=255), 0..400),
+    ) {
+        let setup = size.block_setup();
+        let codewords = with_ecc(data, size);
+        let mut received = codewords.clone();
+        let mut wrong = vec![0; setup.num_ecc_blocks];
+        for (idx, err) in errors {
+            let idx = idx.index(codewords.len());
+            let num_data = size.num_data_codewords();
+            let block = idx.checked_sub(num_data).unwrap_or(idx) % setup.num_ecc_blocks;
+            if received[idx] == codewords[idx] && wrong[block] < setup.num_ecc_per_block / 2 {
+                received[idx] ^= err;
+                wrong[block] += 1;
+            }
+        }
+        prop_assert_eq!(decode(&mut received, size), Ok(()));
+        prop_assert_eq!(received, codewords);
     }
 }
