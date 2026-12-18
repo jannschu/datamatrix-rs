@@ -1,0 +1,13 @@
+[package]
+name = "compare_zxing"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Encode the test inputs of compare.py"
+
+[dependencies]
+datamatrix = { path = "../.." }
+flagset = "0.4"
+
+# Not a part of another workspace
+[workspace]
