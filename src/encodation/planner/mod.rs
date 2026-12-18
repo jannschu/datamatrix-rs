@@ -5,7 +5,7 @@
 mod ascii;
 mod base256;
 #[cfg(test)]
-mod boundary;
+pub(super) mod boundary;
 mod c40;
 mod edifact;
 mod text;

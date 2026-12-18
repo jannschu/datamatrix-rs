@@ -21,6 +21,9 @@ use crate::{
 };
 
 #[cfg(test)]
+pub(crate) mod exact;
+
+#[cfg(test)]
 use pretty_assertions::assert_eq;
 
 /// A Base256 run with this many bytes needs a second length byte.

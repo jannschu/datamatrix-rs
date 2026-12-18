@@ -17,12 +17,16 @@
 //! 4. `mixed_input` — all of this for data, `FNC1` and ECI in any order, for
 //!    macro envelopes, and for modes without ASCII. Also makes sure that the
 //!    encoder finds a solution if plain ASCII is one.
+//! 5. `boundary_search_is_exact` and `boundary_search_is_exact_for_long_runs` — the
+//!    search that steps between group boundaries needs as many codewords as a search
+//!    that keeps all plans.
 
 use alloc::vec::Vec;
 
 use flagset::FlagSet;
 use proptest::prelude::*;
 
+use super::planner::boundary::{self, exact::exact_cost};
 use super::planner::{exhaustive_cost, optimize_cost};
 use super::{EncodationType, InputChar};
 use crate::data::{
@@ -374,5 +378,57 @@ proptest! {
             prop_assert_eq!(output, expected_decoding(data));
             prop_assert_eq!(spans, expected_eci_spans(data));
         }
+    }
+}
+
+/// Compare the search in `planner::boundary` with a search that keeps all plans.
+fn check_boundary_search(
+    input: &[InputChar],
+    written: usize,
+    symbols: &SymbolList,
+    modes: FlagSet<EncodationType>,
+) -> Result<(), TestCaseError> {
+    let cost = boundary::optimize_cost(input, written, symbols, modes);
+    // If there is no plan, then the exact search must not find one of any size
+    let limit = cost.unwrap_or(usize::MAX);
+    let exact = exact_cost(input, written, symbols, modes, limit);
+    prop_assert_eq!(cost, exact);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// The search only keeps the shortest plan for each position and mode. This must
+    /// not change the number of codewords.
+    #[test]
+    fn boundary_search_is_exact(
+        input in prop_oneof![
+            mixed_input_strategy(),
+            short_runs_strategy().prop_map(|data| crate::data::bytes_to_input(&data)),
+        ],
+        written in 0usize..4,
+        mask in 1u8..64,
+        symbols in symbols_strategy(),
+    ) {
+        check_boundary_search(&input, written, &symbols, FlagSet::new_truncated(mask))?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// Base256 needs a second length byte from 250 bytes on.
+    #[test]
+    fn boundary_search_is_exact_for_long_runs(
+        before in proptest::collection::vec(prop::sample::select(&b"aA0*\x80"[..]), 0..8),
+        run in proptest::collection::vec(0x80u8..=0xff, 243..=251),
+        after in proptest::collection::vec(prop::sample::select(&b"aA0*\x80"[..]), 0..8),
+        mask in prop_oneof![Just(u8::MAX), any::<u8>()],
+        symbols in symbols_strategy(),
+    ) {
+        let input = crate::data::bytes_to_input(&[before, run, after].concat());
+        let modes = modes_from_mask(mask) | EncodationType::Base256;
+        check_boundary_search(&input, 0, &symbols, modes)?;
     }
 }
