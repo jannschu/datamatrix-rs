@@ -678,3 +678,137 @@ fn test_only_edifact_ends_in_ascii() {
     );
     assert_eq!(code, Err(DataEncodingError::TooMuchOrIllegalData),);
 }
+
+/// Best lengths for inputs where the end of data rules matter: the mode that is enabled in
+/// addition to ASCII, the data, and the number of codewords without padding.
+///
+/// The numbers do not come from the planner. The first case of each rule is counted by hand
+/// with ISO/IEC 16022:2006. The numbers of the other cases are from a search that tried all
+/// plans and kept the shortest one that the decoder could read.
+#[cfg(test)]
+const BEST_LENGTHS: &[(EncodationType, &[u8], usize)] = {
+    use EncodationType::*;
+    &[
+        // 5.2.5.2 a) The triples fill the symbol.
+        // By hand: LATCH, 2 triples = 1 + 4
+        (C40, b"XYAABB", 5),
+        (C40, b"2 3ZC1", 5),
+        (C40, b"aYABZ 32Y2", 8),
+        (C40, b"-2YY\xc10Y2", 8),
+        (C40, b"03C-ZZ\xc11X  ", 10),
+        (Text, b"xyaabb", 5),
+        (Text, b"Ayabz 32y2", 8),
+        (Text, b"-2yy\xe10y2", 8),
+        // 5.2.5.2 d) One codeword is left for the last character.
+        // By hand: LATCH, 3 triples, `J` in ASCII = 1 + 6 + 1
+        (C40, b"ABCDEFGHIJ", 8),
+        (C40, b"A1CX0XY32Z", 8),
+        (Text, b"abcdefghij", 8),
+        // The same with two digits, which are one codeword in ASCII.
+        // By hand: LATCH, 3 triples, `12` in ASCII = 1 + 6 + 1
+        (C40, b"ABCDEFGHI12", 8),
+        (C40, b"-aZXAZ2Y10", 8),
+        (Text, b"a1cx0x-322", 8),
+        // 5.2.7.2 The X12 triples fill the symbol.
+        // By hand: LATCH, 2 triples = 1 + 4
+        (X12, b"*> *\rZ", 5),
+        (X12, b"1\rY >0", 5),
+        (X12, b" 2122\rZX0\rC", 8),
+        // 5.2.7.2 One codeword is left for ASCII.
+        // By hand: LATCH, 3 triples, `*` in ASCII = 1 + 6 + 1
+        (X12, b"AB*CD>EF\r*", 8),
+        (X12, b" *0>C0CXA02", 8),
+        (X12, b"Z2\r\rZ Y Y22", 8),
+        // 5.2.8.2 The EDIFACT groups fill the symbol.
+        // By hand: `01` in ASCII, LATCH, 2 groups = 1 + 1 + 6
+        (Edifact, b"011/.:/0.1", 8),
+        (Edifact, b"a-C1B:-0C", 8),
+        (Edifact, b"C(a(-/-A-1.", 10),
+        // 5.2.8.2 One codeword is left for ASCII.
+        // By hand: LATCH, 2 groups, `a` in ASCII = 1 + 6 + 1
+        (Edifact, b").BA1C))a", 8),
+        (Edifact, b"/+0)-/CAa", 8),
+        (Edifact, b"A-C0:-B/00", 8),
+        // 5.2.8.2 Two codewords are left for ASCII.
+        // By hand: `B` in ASCII, LATCH, 2 groups, `aA` in ASCII = 1 + 1 + 6 + 2
+        (Edifact, b"B:/0C0):-aA", 10),
+        (Edifact, b":1C.(.)(:aA", 10),
+        (Edifact, b"a/.-B+.0+aC", 10),
+        // 5.2.9.2 Base256 with one length codeword.
+        // By hand: LATCH, length, 3 bytes = 1 + 1 + 3
+        (Base256, b"\x80\x80\x80", 5),
+        (Base256, b"\xfe\x8f\xa0\xff", 6),
+        (Base256, b"a\x80\xa0\xfe\xff", 7),
+    ]
+};
+
+/// Like [`BEST_LENGTHS`], but only the given mode is enabled.
+///
+/// With ASCII, most of these inputs also have a plan of the same length that does not use the
+/// rule. All numbers are counted by hand.
+#[cfg(test)]
+const BEST_LENGTHS_WITHOUT_ASCII: &[(EncodationType, &[u8], usize)] = {
+    use EncodationType::*;
+    &[
+        // 5.2.5.2 b) Two values are left, Shift 1 fills up the triple.
+        // LATCH, 2 triples = 1 + 4, also if the first value is a shift
+        (C40, b"ABCDE", 5),
+        (C40, b"ABC!", 5),
+        (Text, b"abcde", 5),
+        // 5.2.5.2 d) One codeword is left for the last character.
+        // LATCH, 3 triples, 1 in ASCII = 1 + 6 + 1
+        (C40, b"ABCDEFGHIJ", 8),
+        (Text, b"abcdefghij", 8),
+        // 5.2.5.2 c) One value and two codewords are left. A filled up triple has the same
+        // length, so `test_c40_special_case_c` checks the codewords.
+        // LATCH, 1 triple, UNLATCH, 1 in ASCII = 1 + 2 + 1 + 1
+        (C40, b"ABCD", 5),
+        (Text, b"abcd", 5),
+        // The same, but the triple ends inside of the last character.
+        (C40, b"AB!", 5),
+        // The last character needs two codewords in ASCII, so the triple is filled up.
+        // LATCH, 2 triples = 1 + 4
+        (C40, b"\x8b", 5),
+        // The padding needs the UNLATCH.
+        // LATCH, 4 triples, UNLATCH = 1 + 8 + 1
+        (C40, b"ABCDEFGHIJKL", 10),
+        (Text, b"abcdefghijkl", 10),
+        // 5.2.7.2 LATCH, 1 triple, UNLATCH, 2 in ASCII = 1 + 2 + 1 + 2
+        (X12, b"ABCDE", 6),
+        // 5.2.8.1 LATCH, 1 group with 3 characters and the UNLATCH = 1 + 3
+        (Edifact, b"ABC", 4),
+        // LATCH, UNLATCH, 3 in ASCII = 1 + 1 + 3
+        (Edifact, b"abc", 5),
+    ]
+};
+
+#[test]
+fn test_best_lengths() {
+    let check = |modes: FlagSet<EncodationType>, data: &[u8], length| {
+        let symbols = SymbolList::default();
+        let name = data.escape_ascii();
+        let input = crate::data::bytes_to_input(data);
+        let cost = super::planner::optimize_cost(&input, 0, &symbols, modes);
+        assert_eq!(cost, Some(length), "{name} with {modes:?}");
+        let (words, size) = encode_data(&[Segment::Data(data)], &symbols, modes, false).unwrap();
+        let expected = symbols.first_symbol_big_enough_for(length);
+        assert_eq!(Some(size), expected, "{name} with {modes:?}");
+        assert_eq!(decode_data(&words).unwrap(), data, "{name} with {modes:?}");
+    };
+    for &(mode, data, length) in BEST_LENGTHS {
+        check(EncodationType::Ascii | mode, data, length);
+    }
+    for &(mode, data, length) in BEST_LENGTHS_WITHOUT_ASCII {
+        check(mode.into(), data, length);
+    }
+    // 5.2.9.2 From 250 bytes on, the length needs two codewords, but not if the run fills the
+    // symbol. By hand: LATCH, length, bytes, and the symbol with 280 codewords is full.
+    for (run, length) in [
+        (249, 1 + 1 + 249),
+        (250, 1 + 2 + 250),
+        (277, 1 + 2 + 277),
+        (278, 1 + 1 + 278),
+    ] {
+        check(EncodationType::all(), &vec![0x80; run], length);
+    }
+}
