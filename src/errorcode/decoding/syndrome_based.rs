@@ -139,6 +139,10 @@ fn find_inv_error_locations_levinson_durbin(syn: &[GF]) -> Result<Vec<GF>, Error
 
     // find smallest v such that H_v is nonsingular
     let mut v = syn.iter().take_while(|s| **s == GF(0)).count() + 1;
+    if v > t {
+        // H_1, ..., H_t are all singular
+        return Err(ErrorDecodingError::TooManyErrors);
+    }
 
     // initialize y = [1/b_v, 0, ..., 0]
     let mut y = Vec::with_capacity(t);
@@ -655,6 +659,25 @@ fn ecc_index(size: SymbolSize, block: usize, i: usize) -> usize {
     size.num_data_codewords() + block + i * size.block_setup().num_ecc_blocks
 }
 
+/// Make a symbol in which one block has the given syndromes.
+///
+/// The data codewords are zero. The error correction codewords of the block are
+/// the solution of the linear system for the syndromes.
+#[cfg(test)]
+fn symbol_with_syndromes(size: SymbolSize, block: usize, syndromes: &[GF]) -> Vec<u8> {
+    let num_ecc = size.block_setup().num_ecc_per_block;
+    let mut values = syndromes[..num_ecc].to_vec();
+    let mut inv_locations: Vec<GF> = (0..num_ecc)
+        .map(|i| GF(1) / GF::primitive_power(i as u8))
+        .collect();
+    find_error_values_bp(&mut inv_locations, &[], &mut values);
+    let mut codewords = vec![0; size.num_codewords()];
+    for (i, value) in values.into_iter().enumerate() {
+        codewords[ecc_index(size, block, num_ecc - 1 - i)] = value.into();
+    }
+    codewords
+}
+
 /// The error correction codewords of symbols with more than one block are interleaved.
 #[test]
 fn test_errors_in_ecc_of_each_block() {
@@ -668,6 +691,23 @@ fn test_errors_in_ecc_of_each_block() {
         }
         assert_eq!(decode(&mut received, size), Ok(()), "{size:?}");
         assert_eq!(received, codewords, "{size:?}");
+    }
+}
+
+/// If the first half of the syndromes is zero, there are too many errors.
+#[test]
+fn test_leading_syndromes_zero() {
+    for size in enum_iterator::all::<SymbolSize>() {
+        let num_ecc = size.block_setup().num_ecc_per_block;
+        for num_zero in num_ecc / 2..num_ecc {
+            let mut syndromes = vec![GF(0); num_ecc];
+            syndromes[num_zero..].fill(GF(1));
+            let mut received = symbol_with_syndromes(size, 0, &syndromes);
+            assert!(
+                decode(&mut received, size).is_err(),
+                "{size:?}, {num_zero} syndromes are zero"
+            );
+        }
     }
 }
 
