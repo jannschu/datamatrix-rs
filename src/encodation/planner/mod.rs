@@ -4,6 +4,8 @@
 //! to decide at any point in the input to which encodation mode to switch.
 mod ascii;
 mod base256;
+#[cfg(test)]
+mod boundary;
 mod c40;
 mod edifact;
 mod text;
