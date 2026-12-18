@@ -57,6 +57,14 @@ impl<T: ContextInformation> Plan for X12Plan<T> {
         cost
     }
 
+    fn group_position(&self) -> u8 {
+        if self.ascii_end.is_some() {
+            // the rest is ASCII, this is not a position in a triple
+            return 3;
+        }
+        self.values as u8
+    }
+
     fn write_unlatch(&self) -> Self::Context {
         assert_eq!(self.values, 0);
         assert!(self.ascii_end.is_none());

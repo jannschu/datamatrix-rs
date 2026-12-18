@@ -22,6 +22,11 @@ impl<T: ContextInformation> Base256Plan<T> {
     pub(super) fn context(&self) -> &T {
         &self.ctx
     }
+
+    /// Number of bytes in the current run.
+    pub(super) fn run_len(&self) -> usize {
+        self.written
+    }
 }
 
 impl<T: ContextInformation> Plan for Base256Plan<T> {
@@ -44,6 +49,10 @@ impl<T: ContextInformation> Plan for Base256Plan<T> {
             }
         }
         self.cost
+    }
+
+    fn group_position(&self) -> u8 {
+        0
     }
 
     fn write_unlatch(&self) -> T {

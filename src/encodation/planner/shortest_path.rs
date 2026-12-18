@@ -31,7 +31,14 @@ pub(crate) fn optimize(
     symbol_list: &SymbolList,
     enabled_modes: FlagSet<EncodationType>,
 ) -> Option<Vec<(usize, EncodationType)>> {
-    let mut plan = optimize_plan(data, written, mode, symbol_list, enabled_modes)?;
+    let mut plan = optimize_plan(
+        data,
+        written,
+        mode,
+        symbol_list,
+        enabled_modes,
+        remove_hopeless_cases,
+    )?;
     plan.switches.push((0, plan.current()));
 
     // Remove a "switch" to ASCII if we are at the very beginning
@@ -55,18 +62,63 @@ pub(crate) fn optimize_cost(
     symbol_list: &SymbolList,
     enabled_modes: FlagSet<EncodationType>,
 ) -> Option<usize> {
-    optimize_plan(data, written, mode, symbol_list, enabled_modes)
-        .map(|plan| plan.cost().ceil_codewords())
+    optimize_plan(
+        data,
+        written,
+        mode,
+        symbol_list,
+        enabled_modes,
+        remove_hopeless_cases,
+    )
+    .map(|plan| plan.cost().ceil_codewords())
+}
+
+/// Like [`optimize_cost`], but only merge plans with the same state.
+///
+/// This search never drops a plan that could win, so it finds the true minimum.
+/// It is too slow for long inputs.
+#[cfg(test)]
+pub(crate) fn exhaustive_cost(
+    data: &[InputChar],
+    written: usize,
+    mode: EncodationType,
+    symbol_list: &SymbolList,
+    enabled_modes: FlagSet<EncodationType>,
+) -> Option<usize> {
+    let merge_same_state = |list: &mut Vec<GenericPlan>| {
+        // Each plan can switch to any mode for less than this, so a plan that is
+        // further behind cannot win.
+        let limit = list.iter().map(Plan::cost).min().unwrap_or(0.into()) + 8;
+        let mut unique: Vec<GenericPlan> = Vec::new();
+        for plan in list.drain(..) {
+            if plan.cost() <= limit && !unique.iter().any(|other| other.has_same_state(&plan)) {
+                unique.push(plan);
+            }
+        }
+        *list = unique;
+    };
+    optimize_plan(
+        data,
+        written,
+        mode,
+        symbol_list,
+        enabled_modes,
+        merge_same_state,
+    )
+    .map(|plan| plan.cost().ceil_codewords())
 }
 
 /// Run the shortest-path search and return the winning plan (before its
 /// `switches` are finalised for the encoder).
+///
+/// After each character `prune` removes plans that are not needed any more.
 fn optimize_plan<'a>(
     data: &'a [InputChar],
     written: usize,
     mode: EncodationType,
     symbol_list: &'a SymbolList,
     enabled_modes: FlagSet<EncodationType>,
+    prune: impl Fn(&mut Vec<GenericPlan<'a>>),
 ) -> Option<GenericPlan<'a>> {
     let start_plan = GenericPlan::for_mode(mode, data, written, symbol_list);
 
@@ -123,7 +175,7 @@ fn optimize_plan<'a>(
             assert_eq!(result.end, at_end);
         }
 
-        remove_hopeless_cases(&mut new_plan);
+        prune(&mut new_plan);
 
         if new_plan.is_empty() {
             return None;
@@ -150,17 +202,30 @@ fn optimize_plan<'a>(
 fn remove_hopeless_cases(list: &mut Vec<GenericPlan>) {
     list.sort_unstable_by_key(Plan::cost);
 
-    // only keep min among all plans with tuple (start mode, current mode)
-    let mut seen = [false; 6 * 6];
+    // Only keep the cheapest plan for each (start mode, current mode, group position).
+    // `seen` has one bit per group position.
+    let mut seen = [0u8; 6 * 6];
     let mut removed = 0;
     for i in 0..list.len() {
         let pl = &list[i - removed];
         let pl_idx = pl.start_mode().index() * 6 + pl.current().index();
-        if seen[pl_idx] {
-            list.remove(i - removed);
+        let position = 1 << pl.group_position();
+        if seen[pl_idx] & position != 0 {
+            let pl = list.remove(i - removed);
             removed += 1;
+            // If the cost is the same, then a shorter Base256 run is better, because
+            // it needs the second length byte later.
+            if pl.current() == EncodationType::Base256
+                && let Some(kept) = list.iter_mut().find(|kept| {
+                    kept.current() == pl.current() && kept.start_mode() == pl.start_mode()
+                })
+                && kept.cost() == pl.cost()
+                && kept.base256_run_len() > pl.base256_run_len()
+            {
+                *kept = pl;
+            }
         } else {
-            seen[pl_idx] = true;
+            seen[pl_idx] |= position;
         }
     }
 
@@ -168,13 +233,13 @@ fn remove_hopeless_cases(list: &mut Vec<GenericPlan>) {
     while start + 1 < list.len() {
         let first = list[start].clone();
         // Let's say `first` has current mode A.
-        // If the cost of `first` switching to mode B is lower or equal
-        // to another plan with current mode B, then we can remove the other plan.
+        // If the cost of `first` switching to mode B is lower than the cost of
+        // another plan with current mode B, then we can remove the other plan.
         let mut removed = 0;
         let mut uncomparable = false;
         for i in start + 1..list.len() {
             let second = &list[i - removed];
-            if let Some(first_cost) = first.cost_for_switching_to(second.current()) {
+            if let Some(first_cost) = first.cost_for_reaching(second) {
                 let second_cost = second.cost();
                 if first_cost < second_cost {
                     list.remove(i - removed);
@@ -324,4 +389,58 @@ fn test_x12_case4() {
         EncodationType::all(),
     );
     assert_eq!(result.map(|v| v[0].1), Some(EncodationType::X12));
+}
+
+/// Check the cost for inputs where the best plan was once removed too early.
+#[test]
+fn test_keep_plans_at_other_group_positions() {
+    let cases: [(&[u8], usize); 4] = [
+        // EDIFACT must start at the second character to end without an UNLATCH
+        (b"(3KF1/=0!eR", 10),
+        // C40 must start at the second character to fill the symbol
+        (b"E0BAAAB\xc8", 8),
+        // EDIFACT with an ASCII end is not the same as a half full EDIFACT group
+        (b"2aAAA/&.!/.01", 11),
+        // the digit pairs must be 50, 34, 70 and not 03, 47, 01
+        (b"fedecffd5034701B DE0", 16),
+    ];
+    for (data, expected) in cases {
+        let cost = optimize_cost(
+            &super::input(data),
+            0,
+            EncodationType::Ascii,
+            &SymbolList::default(),
+            EncodationType::all(),
+        );
+        assert_eq!(cost, Some(expected), "{:?}", data);
+    }
+}
+
+/// A Base256 run with 250 or more bytes needs a second length byte, so it can be
+/// better to start the run later.
+#[test]
+fn test_base256_start_run_later() {
+    let symbols = SymbolList::default();
+    for prefix in 0..=5 {
+        for high in 244..=256 {
+            // first only ASCII, then one Base256 run until the end
+            let expected = (0..=prefix)
+                .map(|ascii| {
+                    let run = prefix - ascii + high;
+                    let size = ascii + 2 + run;
+                    let exact_fit = symbols.space_left_for(size) == Some(0);
+                    size + usize::from(run >= 250 && !exact_fit)
+                })
+                .min();
+            let data = [vec![b'a'; prefix], vec![0x80; high]].concat();
+            let cost = optimize_cost(
+                &super::input(&data),
+                0,
+                EncodationType::Ascii,
+                &symbols,
+                EncodationType::all(),
+            );
+            assert_eq!(cost, expected, "prefix {prefix}, high {high}");
+        }
+    }
 }

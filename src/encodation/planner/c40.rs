@@ -96,6 +96,14 @@ impl<T: ContextInformation, U: CharsetInfo> Plan for C40LikePlan<T, U> {
         }
     }
 
+    fn group_position(&self) -> u8 {
+        if self.two_digit_ascii_end {
+            // the rest is ASCII, this is not a position in a triple
+            return 3;
+        }
+        self.values
+    }
+
     fn write_unlatch(&self) -> Self::Context {
         let mut ctx = self.ctx.clone();
         if self.values > 0 {

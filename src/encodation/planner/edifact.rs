@@ -65,6 +65,14 @@ impl<T: ContextInformation> Plan for EdifactPlan<T> {
         self.cost - Frac::new(3 * w as C, 4) + trailing as C
     }
 
+    fn group_position(&self) -> u8 {
+        if self.ascii_end.is_some() {
+            // the rest is ASCII, this is not a position in a group of four
+            return 4;
+        }
+        self.written as u8
+    }
+
     fn write_unlatch(&self) -> Self::Context {
         assert!(self.ascii_end.is_none());
         let mut ctx = self.ctx.clone();

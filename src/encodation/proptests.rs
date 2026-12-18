@@ -23,6 +23,7 @@ use alloc::vec::Vec;
 use flagset::FlagSet;
 use proptest::prelude::*;
 
+use super::planner::{exhaustive_cost, optimize_cost};
 use super::{EncodationType, InputChar};
 use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
@@ -143,6 +144,45 @@ fn symbols_strategy() -> impl Strategy<Value = SymbolList> {
             SymbolList::from(all[idx.index(all.len())])
         }),
     ]
+}
+
+/// Short runs of characters that different modes encode well.
+fn short_runs_strategy() -> impl Strategy<Value = Vec<u8>> {
+    let run = prop_oneof![
+        proptest::collection::vec(b'0'..=b'9', 1..8),
+        proptest::collection::vec(prop::sample::select(&b"ABC01 "[..]), 1..8),
+        proptest::collection::vec(prop::sample::select(&b"abc01 "[..]), 1..8),
+        proptest::collection::vec(prop::sample::select(&b"AB*>\r0"[..]), 1..8),
+        proptest::collection::vec(prop::sample::select(&b"AB!&/.0"[..]), 1..10),
+        proptest::collection::vec(prop::sample::select(&b"aA!0\x02\x80\xc8\xf4"[..]), 1..4),
+    ];
+    proptest::collection::vec(run, 1..5).prop_map(|runs| {
+        let mut data = runs.concat();
+        data.truncate(16);
+        data
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// The planner removes plans early to be fast. This must not change the cost.
+    #[test]
+    fn pruning_keeps_the_best_plan(
+        data in short_runs_strategy(),
+        mask in prop_oneof![Just(u8::MAX), any::<u8>()],
+        symbols in prop_oneof![
+            Just(SymbolList::default()),
+            Just(SymbolList::with_extended_rectangles()),
+            Just(SymbolList::default().enforce_square()),
+        ],
+    ) {
+        let data = crate::data::bytes_to_input(&data);
+        let modes = modes_from_mask(mask);
+        let cost = optimize_cost(&data, 0, EncodationType::Ascii, &symbols, modes);
+        let best = exhaustive_cost(&data, 0, EncodationType::Ascii, &symbols, modes);
+        prop_assert_eq!(cost, best);
+    }
 }
 
 proptest! {

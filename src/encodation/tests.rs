@@ -163,8 +163,9 @@ fn test_c40_special_case_a() {
 fn test_c40_special_case_b() {
     // case "b": Add trailing shift 0 and Unlatch is not required
     assert_eq!(
-        enc(b"\x83)nnnnnnnn\xb8"),
-        vec![235, 4, 42, 239, 173, 20, 173, 20, 172, 250, 189, 97]
+        // With ASCII there is always another encoding of the same length.
+        enc_mode(b"abcde", EncodationType::Text),
+        vec![239, 89, 233, 109, 17]
     );
 }
 
@@ -563,7 +564,9 @@ fn test_ascii_short() {
 fn test_bug_1664266_1() {
     assert_eq!(
         enc(b"CREX-TAN:h"),
-        vec![68, 83, 70, 89, 46, 85, 66, 79, 59, 105],
+        vec![68, 240, 72, 86, 45, 80, 19, 186, 105, 129],
+        // Alternative (one codeword more): ASCII
+        // vec![68, 83, 70, 89, 46, 85, 66, 79, 59, 105],
         // Alternative: C40
         // vec![230, 104, 235, 231, 117, 208, 140, 8, 155, 105],
         // Alternative: EDIFACT
@@ -575,7 +578,10 @@ fn test_bug_1664266_1() {
 fn test_bug_1664266_2() {
     assert_eq!(
         enc(b"CREX-TAN:hh"),
-        vec![68, 83, 70, 89, 46, 85, 66, 79, 59, 105, 105, 129],
+        // EDIFACT must start at the second character, only then a smaller symbol fits
+        vec![68, 240, 72, 86, 45, 80, 19, 186, 105, 105],
+        // Alternative: ASCII
+        // vec![68, 83, 70, 89, 46, 85, 66, 79, 59, 105, 105, 129],
         // Alternative: EDIFACT
         // vec![230, 104, 235, 231, 117, 208, 140, 8, 155, 50, 89, 254],
         // vec![240, 13, 33, 88, 181, 64, 78, 124, 59, 105, 105, 129]

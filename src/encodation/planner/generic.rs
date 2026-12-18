@@ -103,6 +103,12 @@ impl<'a> GenericPlan<'a> {
         self.switches[0].1
     }
 
+    /// Are the two plans equal, apart from the way they got here?
+    #[cfg(test)]
+    pub(super) fn has_same_state(&self, other: &Self) -> bool {
+        self.extra == other.extra && self.plan == other.plan
+    }
+
     /// Get the current encodation type (mode).
     pub(super) fn current(&self) -> EncodationType {
         match self.plan {
@@ -112,6 +118,14 @@ impl<'a> GenericPlan<'a> {
             PlanImpl::X12(_) => EncodationType::X12,
             PlanImpl::Edifact(_) => EncodationType::Edifact,
             PlanImpl::Base256(_) => EncodationType::Base256,
+        }
+    }
+
+    /// Get the length of the current Base256 run, or 0 in the other modes.
+    pub(super) fn base256_run_len(&self) -> usize {
+        match &self.plan {
+            PlanImpl::Base256(pl) => pl.run_len(),
+            _ => 0,
         }
     }
 
@@ -199,19 +213,25 @@ impl<'a> GenericPlan<'a> {
         matches!(self.plan, PlanImpl::X12(_))
     }
 
-    /// Get the total cost after switching to the given mode.
-    pub(super) fn cost_for_switching_to(&self, other: EncodationType) -> Option<Frac> {
-        // switching to the mode itself is free
-        if self.current() == other {
+    /// Get an upper bound for the cost to continue like the plan `other`.
+    ///
+    /// This is the cost to switch to the mode of `other`. If both plans have the same
+    /// mode and the same group position, then no switch is necessary.
+    pub(super) fn cost_for_reaching(&self, other: &Self) -> Option<Frac> {
+        if self.current() == other.current() && self.group_position() == other.group_position() {
             return Some(self.cost());
         }
-        match (&self.plan, other) {
-            // To Ascii is provided by the mode_switch_cost()
-            (_, EncodationType::Ascii) => self.mode_switch_cost(),
-            // For others its the leave to ASCII, and +1 if not ASCII
-            (_, EncodationType::Base256) => self.mode_switch_cost().map(|x| x + 2),
-            (_, _) => self.mode_switch_cost().map(|x| x + 1),
-        }
+        let to_ascii = self.mode_switch_cost()?;
+        Some(match other.current() {
+            // The other plan is in a digit pair. ASCII always reads digits in pairs, so
+            // our pairs would start one digit later. This can cost one more codeword.
+            EncodationType::Ascii if other.group_position() != 0 => to_ascii + 1,
+            EncodationType::Ascii => to_ascii,
+            // The latch and the length
+            EncodationType::Base256 => to_ascii + 2,
+            // The latch
+            _ => to_ascii + 1,
+        })
     }
 }
 
@@ -230,6 +250,10 @@ impl<'a> Plan for GenericPlan<'a> {
 
     fn step(&mut self) -> Option<StepResult> {
         dispatch!(mut self, pl => pl.step())
+    }
+
+    fn group_position(&self) -> u8 {
+        dispatch!(self, pl => pl.group_position())
     }
 
     fn write_unlatch(&self) -> Context<'a> {

@@ -35,6 +35,11 @@ impl<T: ContextInformation> Plan for AsciiPlan<T> {
         self.cost
     }
 
+    fn group_position(&self) -> u8 {
+        // in a digit pair?
+        (self.digits_ahead % 2) as u8
+    }
+
     fn write_unlatch(&self) -> T {
         assert_eq!(self.digits_ahead, 0);
         self.ctx.clone()

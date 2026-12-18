@@ -18,7 +18,7 @@ use super::InputChar;
 
 pub(crate) use shortest_path::optimize;
 #[cfg(test)]
-pub(crate) use shortest_path::optimize_cost;
+pub(crate) use shortest_path::{exhaustive_cost, optimize_cost};
 
 /// Wrap plain bytes as [`InputChar`]s for tests.
 #[cfg(test)]
@@ -64,6 +64,14 @@ trait Plan: Clone {
 
     /// Get the current cost.
     fn cost(&self) -> Frac;
+
+    /// Get the position in the current group, for example how many of the four
+    /// characters of an EDIFACT group are read. It is always less than 8.
+    ///
+    /// Plans with the same mode but different positions have their group ends after
+    /// different characters. The plan with the higher cost can still win then, so a
+    /// comparison of the costs is not sufficient to remove it.
+    fn group_position(&self) -> u8;
 
     /// Read the next char (if any), return None if this failed.
     fn step(&mut self) -> Option<StepResult>;
