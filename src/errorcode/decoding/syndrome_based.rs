@@ -711,6 +711,13 @@ fn test_leading_syndromes_zero() {
     }
 }
 
+/// The error locator polynomial can have a leading coefficient of zero.
+#[test]
+fn test_locator_without_zeros() {
+    let mut received = [64, 0, 40, 208, 27, 149, 200, 123];
+    assert!(decode(&mut received, SymbolSize::Square10).is_err());
+}
+
 #[cfg(test)]
 fn size_strategy() -> impl Strategy<Value = SymbolSize> {
     prop::sample::select(enum_iterator::all::<SymbolSize>().collect::<Vec<_>>())

@@ -67,7 +67,8 @@ fn chien_search<T: Into<GF> + Copy>(c: &[T]) -> Vec<GF> {
         out.push(GF(0));
     }
     if c.len() == 2 {
-        if c[1].into() != GF(0) {
+        // without the linear term there is no zero
+        if c[0].into() != GF(0) && c[1].into() != GF(0) {
             out.push(-c[1].into() / c[0].into());
         }
         return out;
@@ -233,6 +234,13 @@ fn test_chien3() {
     let c = [GF(1), GF(0)];
     let zeros = chien_search(&c);
     assert_eq!(&zeros, &[GF(0)]);
+}
+
+#[test]
+fn test_chien_constant() {
+    let c = [GF(0), GF(1)];
+    let zeros = chien_search(&c);
+    assert_eq!(&zeros, &[]);
 }
 
 #[test]
