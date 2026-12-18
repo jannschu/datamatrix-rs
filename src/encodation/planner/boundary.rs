@@ -24,6 +24,8 @@ use crate::{
 pub(crate) mod exact;
 
 #[cfg(test)]
+use crate::encodation::GenericDataEncoder;
+#[cfg(test)]
 use pretty_assertions::assert_eq;
 
 /// A Base256 run with this many bytes needs a second length byte.
@@ -851,18 +853,39 @@ fn test_cost_at_group_positions() {
     }
 }
 
-/// A Base256 run with 250 or more bytes needs a second length byte, so it can be
-/// better to start the run later.
+/// A Base256 run with 250 or more bytes needs a second length byte, but not if it fills
+/// the symbol. So it can be better to start the run later.
 #[test]
-fn test_base256_start_run_later() {
-    let data = [vec![b'a'; 4], vec![0x80; 249]].concat();
-    let cost = cost(
-        &super::input(&data),
-        0,
-        &SymbolList::default(),
-        EncodationType::all(),
-    );
-    assert_eq!(cost, Some(255));
+fn test_long_base256_runs() {
+    const FULL: [usize; 2] = [280, 1558];
+    let symbols = SymbolList::default();
+    let all = EncodationType::all();
+    for before in 0..=5 {
+        for high in (244..=256).chain(272..=281).chain(1548..=1557) {
+            // Each byte needs one codeword: `a` in ASCII and the others in Base256. Then
+            // there are the latch and one length byte. The bytes are more expensive in all
+            // other modes, so nothing can save the second length byte.
+            let size = before + high + 2;
+            let size = size + usize::from(high >= 250 && !FULL.contains(&size));
+            let expected = Some(size).filter(|&size| size <= 1558);
+
+            let data = [vec![b'a'; before], vec![0x80; high]].concat();
+            let input = super::input(&data);
+            let message = alloc::format!("{before} times `a`, {high} high bytes");
+            assert_eq!(cost(&input, 0, &symbols, all), expected, "{message}");
+
+            // the encoder must be able to follow the plan
+            let Some(plan) = plan(&data, all) else {
+                continue;
+            };
+            let mut encoder = GenericDataEncoder::with_size(&input, &symbols, all);
+            let symbol = encoder.follow_plan(plan).unwrap();
+            assert_eq!(Some(encoder.codewords.len()), expected, "{message}");
+            encoder.add_padding(symbol);
+            let decoded = crate::data::decode_data(&encoder.codewords);
+            assert_eq!(decoded, Ok(data), "{message}");
+        }
+    }
 }
 
 #[test]
