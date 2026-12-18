@@ -26,6 +26,8 @@ use crate::{
 };
 
 #[cfg(test)]
+pub(crate) mod decoder_search;
+#[cfg(test)]
 pub(crate) mod exact;
 
 #[cfg(test)]
