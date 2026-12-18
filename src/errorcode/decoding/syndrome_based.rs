@@ -95,7 +95,8 @@ where
     // IEEE Trans. Inf. Theory.
     let t = err_len / 2;
     let v = lambda_coeff.len() - 1;
-    for j in t..=2 * t - v - 1 {
+    // All syndromes are used here, also the last one if `err_len` is odd.
+    for j in t..err_len - v {
         debug_assert!(syndromes[j..].len() >= lambda_coeff.len());
         let t_j: GF = syndromes[j..]
             .iter()
@@ -708,6 +709,19 @@ fn test_leading_syndromes_zero() {
                 "{size:?}, {num_zero} syndromes are zero"
             );
         }
+    }
+}
+
+/// All syndromes must fit to the errors, also the last one if their number is odd.
+#[test]
+fn test_last_syndrome_wrong() {
+    for size in enum_iterator::all::<SymbolSize>() {
+        let num_ecc = size.block_setup().num_ecc_per_block;
+        // one error in the last codeword, if the last syndrome is ignored
+        let mut syndromes = vec![GF(1); num_ecc];
+        syndromes[num_ecc - 1] = GF(0);
+        let mut received = symbol_with_syndromes(size, 0, &syndromes);
+        assert!(decode(&mut received, size).is_err(), "{size:?}");
     }
 }
 
