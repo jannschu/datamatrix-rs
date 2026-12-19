@@ -368,11 +368,17 @@ impl<'a> Table<'a> {
             // encode characters. Other modes that are not enabled have no entries.
             table.switch_to_ascii(position);
             table.switch_from_ascii(position);
-            for state in State::ALL {
-                if state != State::Ascii || enabled_modes.contains(EncodationType::Ascii) {
-                    table.step(position, state);
-                }
+            // Not a loop, because the processor cannot predict well where the `match` in
+            // `step` jumps to
+            if enabled_modes.contains(EncodationType::Ascii) {
+                table.step(position, State::Ascii);
             }
+            table.step(position, State::C40);
+            table.step(position, State::Text);
+            table.step(position, State::X12);
+            table.step(position, State::Edifact);
+            table.step(position, State::Base256Short);
+            table.step(position, State::Base256Long);
             table.advance();
         }
         for state in State::ALL {
@@ -423,17 +429,22 @@ impl<'a> Table<'a> {
 
     /// Switch to ASCII from all other modes, with no group open.
     fn switch_to_ascii(&mut self, position: usize) {
-        for state in State::ALL {
-            let unlatch = match state {
-                State::Ascii => continue,
-                // the length tells where the run ends
-                State::Base256Short | State::Base256Long => 0,
-                State::C40 | State::Text | State::X12 | State::Edifact => 1,
-            };
-            if let Some(entry) = self.get(position, state) {
-                let ascii = entry.switch_to_ascii(unlatch);
-                self.offer((position, state), position, State::Ascii, ascii);
-            }
+        // the UNLATCH
+        self.leave_mode(position, State::C40, 1);
+        self.leave_mode(position, State::Text, 1);
+        self.leave_mode(position, State::X12, 1);
+        self.leave_mode(position, State::Edifact, 1);
+        // the length tells where the run ends
+        self.leave_mode(position, State::Base256Short, 0);
+        self.leave_mode(position, State::Base256Long, 0);
+    }
+
+    /// Switch to ASCII from one other mode with `codewords` codewords.
+    #[inline(always)]
+    fn leave_mode(&mut self, position: usize, state: State, codewords: usize) {
+        if let Some(entry) = self.get(position, state) {
+            let ascii = entry.switch_to_ascii(codewords);
+            self.offer((position, state), position, State::Ascii, ascii);
         }
     }
 
@@ -499,6 +510,9 @@ impl<'a> Table<'a> {
     }
 
     /// Write the next group, and all ways to end the mode inside of it.
+    ///
+    /// This is always inline, so that the `match` goes away for a constant `state`.
+    #[inline(always)]
     fn step(&mut self, position: usize, state: State) {
         let Some(entry) = self.get(position, state) else {
             return;
