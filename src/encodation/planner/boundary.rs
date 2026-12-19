@@ -545,12 +545,14 @@ impl<'a> Table<'a> {
     /// Scans that start at different positions and read the same character have
     /// different numbers of open values, or one would have ended where the other
     /// started. So a character is read at most three times.
+    ///
+    /// `val_size` is not a function pointer, so that the compiler can inline it.
     fn step_c40(
         &mut self,
         position: usize,
         state: State,
         entry: Entry,
-        val_size: fn(InputChar) -> u8,
+        val_size: impl Fn(InputChar) -> u8,
     ) {
         let data = self.data;
         let from = (position, state);
