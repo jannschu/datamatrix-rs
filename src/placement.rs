@@ -424,7 +424,25 @@ impl IndexTraversal {
     }
 
     /// Compute indices for utah-shaped symbol (the standard symbol)
+    ///
+    /// The last module is at row `i` and column `j`, which must be inside of the symbol.
     fn utah(&self, i: isize, j: isize) -> [usize; 8] {
+        if i >= 2 && j >= 2 {
+            // nothing wraps around, this is the most frequent case
+            let last = self.idx(i, j);
+            let above = last - self.width;
+            let top = above - self.width;
+            return [
+                top - 2,
+                top - 1,
+                above - 2,
+                above - 1,
+                above,
+                last - 2,
+                last - 1,
+                last,
+            ];
+        }
         [
             self.idx(i - 2, j - 2),
             self.idx(i - 2, j - 1),
@@ -550,10 +568,14 @@ impl MatrixMap<bool> {
     ///
     /// Panics if the data is too short.
     fn copy_from_codewords(&mut self, data: &[u8]) {
-        self.traverse_mut(|idx, bits| {
+        IndexTraversal {
+            width: self.width,
+            height: self.height,
+        }
+        .run(|idx, indices| {
             let mut codeword = data[idx];
-            for bit in bits.into_iter().rev() {
-                *bit = codeword & 1 == 1;
+            for i in indices.into_iter().rev() {
+                self.entries[i] = codeword & 1 == 1;
                 codeword >>= 1;
             }
         });
