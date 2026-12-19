@@ -11,8 +11,12 @@
 //!
 //! There is one table entry for each input position and [`State`]. The entries are
 //! filled from front to back, and each one has a link to the entry before it.
+//!
+//! The links of all entries stay in memory, because they give the plan at the end. The
+//! rest of an entry is only necessary until the search has passed its position, see
+//! [`Window`].
 
-use alloc::{vec, vec::Vec};
+use alloc::{collections::VecDeque, vec, vec::Vec};
 use flagset::FlagSet;
 
 use super::{Plan, Run};
@@ -108,86 +112,181 @@ impl State {
 }
 
 /// The best known way to a position where `State` is active and no group is open.
+///
+/// There are seven entries for each character, so they must be small and fast to compare.
+/// From the highest to the lowest bits:
+///
+/// - The number of codewords up to here (21 bits), also those from before the search. The
+///   length bytes of an open Base256 run are included.
+/// - The inverted position where the open Base256 run starts (12 bits), 0 in the other modes.
+///   Of two runs the one that starts later is better, because it needs the second length
+///   byte later.
+/// - The highest [`EncodationType::index`] of the modes so far (3 bits) and the number of
+///   mode switches so far (12 bits). They only decide between plans of the same length.
+/// - The [`Link`] to the entry before (16 bits). It is not part of the comparison.
+///
+/// The numbers fit, because [`Table::search`] only accepts data that can fit into a symbol.
+/// This is at most 3116 characters, and [`Table::offer`] only accepts entries with at most
+/// 1559 codewords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Entry {
-    /// All codewords up to here, also those from before the search. The length bytes
-    /// of an open Base256 run are included.
-    codewords: usize,
-    /// Position where the open Base256 run starts, 0 in the other modes.
-    run_start: usize,
-    /// The highest [`EncodationType::index`] of the modes so far.
-    highest_mode: usize,
-    /// Number of mode switches so far.
-    switches: usize,
-    /// Position and state of the entry before, `None` at the start.
-    previous: Option<(usize, State)>,
-}
+struct Entry(u64);
 
 impl Entry {
+    const SWITCHES: u32 = Link::BITS;
+    const HIGHEST_MODE: u32 = Self::SWITCHES + 12;
+    const RUN_START: u32 = Self::HIGHEST_MODE + 3;
+    const CODEWORDS: u32 = Self::RUN_START + 12;
+    /// A position or a number of switches.
+    const MASK: u64 = 0xfff;
+
+    /// No way to this position and state is known. Every other entry is better.
+    const EMPTY: Self = Self(u64::MAX);
+
+    /// An entry without a link.
+    fn new(codewords: usize, run_start: usize, highest_mode: usize, switches: usize) -> Self {
+        Self(
+            (codewords as u64) << Self::CODEWORDS
+                | (!(run_start as u64) & Self::MASK) << Self::RUN_START
+                | (highest_mode as u64) << Self::HIGHEST_MODE
+                | (switches as u64) << Self::SWITCHES
+                | u64::from(Link::NONE.0),
+        )
+    }
+
+    fn codewords(self) -> usize {
+        (self.0 >> Self::CODEWORDS) as usize
+    }
+
+    fn run_start(self) -> usize {
+        (!(self.0 >> Self::RUN_START) & Self::MASK) as usize
+    }
+
+    fn highest_mode(self) -> usize {
+        (self.0 >> Self::HIGHEST_MODE) as usize & 0b111
+    }
+
+    fn switches(self) -> usize {
+        (self.0 >> Self::SWITCHES & Self::MASK) as usize
+    }
+
+    fn link(self) -> Link {
+        Link(self.0 as u16)
+    }
+
+    fn with_link(self, link: Link) -> Self {
+        Self(self.0 >> Link::BITS << Link::BITS | u64::from(link.0))
+    }
+
+    fn is_better_than(self, other: Self) -> bool {
+        self.0 >> Link::BITS < other.0 >> Link::BITS
+    }
+
     /// Continue with `codewords` more codewords in the same mode.
-    fn step(&self, from: (usize, State), codewords: usize) -> Self {
-        Self {
-            codewords: self.codewords + codewords,
-            previous: Some(from),
-            ..*self
-        }
+    fn step(self, codewords: usize) -> Self {
+        Self(self.0 + ((codewords as u64) << Self::CODEWORDS))
     }
 
     /// Go back to ASCII with `codewords` more codewords.
-    fn switch_to_ascii(&self, from: (usize, State), codewords: usize) -> Self {
-        Self {
-            run_start: 0,
-            switches: self.switches + 1,
-            ..self.step(from, codewords)
-        }
+    fn switch_to_ascii(self, codewords: usize) -> Self {
+        let no_run = self.step(codewords).0 | Self::MASK << Self::RUN_START;
+        Self(no_run).add_switch()
+    }
+
+    fn add_switch(self) -> Self {
+        Self(self.0 + (1 << Self::SWITCHES))
     }
 }
 
-/// An [`Entry`] in a form that is small and fast to compare.
+/// The position and the state of the entry before, if there is one.
 ///
-/// There are seven of them for each character. Positions fit into 16 bits, because
-/// [`Table::search`] only accepts data that can fit into a symbol.
+/// The lowest 3 bits are the state. The other 13 bits are the distance to the position of
+/// the entry before. This is enough, because no symbol has space for more than 3116
+/// characters.
 #[derive(Debug, Clone, Copy)]
-struct PackedEntry {
-    /// The entry with the lowest key is the best one. From the highest to the lowest
-    /// bits:
-    ///
-    /// - The number of codewords (24 bits).
-    /// - The inverted start of the Base256 run (16 bits). Of two runs the one that
-    ///   starts later is better, because it needs the second length byte later.
-    /// - The highest mode (8 bits) and the number of switches (16 bits). They only
-    ///   decide between plans of the same length.
-    key: u64,
-    previous: Option<(u16, State)>,
-}
+struct Link(u16);
 
-impl PackedEntry {
-    /// No way to this position and state is known. Every other entry is better.
-    const EMPTY: Self = Self {
-        key: u64::MAX,
-        previous: None,
-    };
+impl Link {
+    const BITS: u32 = u16::BITS;
+    const STATE_BITS: u32 = 3;
 
-    fn pack(entry: &Entry) -> Self {
-        let key = (entry.codewords as u64) << 40
-            | u64::from(!(entry.run_start as u16)) << 24
-            | (entry.highest_mode as u64) << 16
-            | entry.switches as u64;
-        let previous = entry.previous.map(|(pos, state)| (pos as u16, state));
-        Self { key, previous }
+    /// There is no entry before. The state bits are not a valid state.
+    const NONE: Self = Self(u16::MAX);
+
+    /// The link of an entry at `position` to the entry before.
+    fn new((previous, state): (usize, State), position: usize) -> Self {
+        let distance = position - previous;
+        debug_assert!(distance <= usize::from(u16::MAX >> Self::STATE_BITS));
+        Self((distance as u16) << Self::STATE_BITS | state as u16)
     }
 
-    fn unpack(&self) -> Option<Entry> {
-        if self.key == Self::EMPTY.key {
-            return None;
+    /// Follow the link of an entry at `position`.
+    fn follow(self, position: usize) -> Option<(usize, State)> {
+        let state = self.0 & ((1 << Self::STATE_BITS) - 1);
+        let distance = self.0 >> Self::STATE_BITS;
+        State::ALL
+            .get(usize::from(state))
+            .map(|&state| (position - usize::from(distance), state))
+    }
+}
+
+/// One [`Entry`] for each [`State`].
+type Row = [Entry; State::COUNT];
+
+const EMPTY_ROW: Row = [Entry::EMPTY; State::COUNT];
+
+/// The entries at the current position of the search and after it.
+///
+/// The search never looks at earlier entries again, only their links are necessary for the
+/// plan. Most groups are short, so there are usually only entries for a few characters after
+/// the current position. Only a C40 or Text triple can stay open for longer, if each
+/// character has three values.
+struct Window {
+    position: usize,
+    /// The entries at `position`. Most accesses are here, and an array is faster than the
+    /// queue.
+    current: Row,
+    /// The entries at the positions after `position`. If one is missing here, then it has
+    /// no entries.
+    next: VecDeque<Row>,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            position: 0,
+            current: EMPTY_ROW,
+            next: VecDeque::new(),
         }
-        Some(Entry {
-            codewords: (self.key >> 40) as usize,
-            run_start: usize::from(!((self.key >> 24) as u16)),
-            highest_mode: usize::from((self.key >> 16) as u8),
-            switches: usize::from(self.key as u16),
-            previous: self.previous.map(|(pos, state)| (pos.into(), state)),
-        })
+    }
+
+    fn get_mut(&mut self, position: usize, state: State) -> &mut Entry {
+        if position == self.position {
+            return &mut self.current[state as usize];
+        }
+        let index = position - self.position - 1;
+        if index >= self.next.len() {
+            self.grow(index + 1);
+        }
+        &mut self.next[index][state as usize]
+    }
+
+    /// This is rare, because [`advance`](Self::advance) does not make the queue shorter.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, len: usize) {
+        self.next.resize(len, EMPTY_ROW);
+    }
+
+    /// Go to the next position. Returns the links of the entries at the current one.
+    fn advance(&mut self) -> [Link; State::COUNT] {
+        let links = self.current.map(Entry::link);
+        self.position += 1;
+        self.current = EMPTY_ROW;
+        if let Some(row) = self.next.pop_front() {
+            self.current = row;
+            self.next.push_back(EMPTY_ROW);
+        }
+        links
     }
 }
 
@@ -228,8 +327,9 @@ struct Table<'a> {
     enabled_modes: FlagSet<EncodationType>,
     /// Entries with more codewords than this cannot fit into any symbol.
     max_codewords: usize,
-    /// For each position from 0 to `data.len()` one entry per [`State`].
-    entries: Vec<[PackedEntry; State::COUNT]>,
+    window: Window,
+    /// For each position before the window one link per [`State`].
+    links: Vec<[Link; State::COUNT]>,
     best_end: Option<End>,
 }
 
@@ -252,21 +352,15 @@ impl<'a> Table<'a> {
             enabled_modes,
             // A Base256 run that fills the symbol does not need its second length byte
             max_codewords: capacity + 1,
-            entries: vec![[PackedEntry::EMPTY; State::COUNT]; data.len() + 1],
+            window: Window::new(),
+            links: Vec::with_capacity(data.len() + 1),
             best_end: None,
         };
 
-        table.offer(
-            0,
-            State::Ascii,
-            Entry {
-                codewords: written,
-                run_start: 0,
-                highest_mode: EncodationType::Ascii.index(),
-                switches: 0,
-                previous: None,
-            },
-        );
+        if written <= table.max_codewords {
+            let start = Entry::new(written, 0, EncodationType::Ascii.index(), 0);
+            *table.window.get_mut(0, State::Ascii) = start;
+        }
 
         for position in 0..data.len() {
             // Each switch goes through ASCII, so the order is important here. Because of
@@ -279,37 +373,47 @@ impl<'a> Table<'a> {
                     table.step(position, state);
                 }
             }
+            table.advance();
         }
         for state in State::ALL {
             table.finish(data.len(), state);
         }
+        table.advance();
 
         let end = table.best_end?;
         Some((table, end))
     }
 
+    /// Get an entry at `position`, which must be the current position of the search.
     fn get(&self, position: usize, state: State) -> Option<Entry> {
-        self.entries[position][state as usize].unpack()
+        debug_assert_eq!(position, self.window.position);
+        let entry = self.window.current[state as usize];
+        (entry != Entry::EMPTY).then_some(entry)
     }
 
-    /// Use `entry` if it is better than the one in the table.
-    fn offer(&mut self, position: usize, state: State, entry: Entry) {
-        if entry.codewords > self.max_codewords {
+    /// Go to the next position, and only keep the links of the current one.
+    fn advance(&mut self) {
+        let links = self.window.advance();
+        self.links.push(links);
+    }
+
+    /// Use `entry` if it is better than the one in the table. The entry before it is `from`.
+    fn offer(&mut self, from: (usize, State), position: usize, state: State, entry: Entry) {
+        if entry.codewords() > self.max_codewords {
             return;
         }
-        let entry = PackedEntry::pack(&entry);
-        let best = &mut self.entries[position][state as usize];
-        if entry.key < best.key {
-            *best = entry;
+        let best = self.window.get_mut(position, state);
+        if entry.is_better_than(*best) {
+            *best = entry.with_link(Link::new(from, position));
         }
     }
 
     /// Use a complete plan if it is better than the best one so far.
-    fn offer_end(&mut self, last: (usize, State), entry: &Entry, finish: Finish) {
+    fn offer_end(&mut self, last: (usize, State), entry: Entry, finish: Finish) {
         let end = End {
             finish,
-            highest_mode: entry.highest_mode,
-            switches: entry.switches,
+            highest_mode: entry.highest_mode(),
+            switches: entry.switches(),
             last,
         };
         if self.best_end.is_none_or(|best| end.key() < best.key()) {
@@ -327,8 +431,8 @@ impl<'a> Table<'a> {
                 State::C40 | State::Text | State::X12 | State::Edifact => 1,
             };
             if let Some(entry) = self.get(position, state) {
-                let ascii = entry.switch_to_ascii((position, state), unlatch);
-                self.offer(position, State::Ascii, ascii);
+                let ascii = entry.switch_to_ascii(unlatch);
+                self.offer((position, state), position, State::Ascii, ascii);
             }
         }
     }
@@ -362,7 +466,7 @@ impl<'a> Table<'a> {
         };
         // If ASCII did not write anything, then it is not a switch of its own, and
         // `left_mode` is the mode before it
-        let (ascii_is_empty, left_mode) = match entry.previous {
+        let (ascii_is_empty, left_mode) = match entry.link().follow(position) {
             None => (true, None),
             Some((_, State::Ascii)) => (false, None),
             Some((_, state)) => (true, Some(state.mode())),
@@ -379,17 +483,18 @@ impl<'a> Table<'a> {
             if !self.enabled_modes.contains(mode) || left_mode == Some(mode) {
                 continue;
             }
-            let latch = Entry {
-                run_start: if state == State::Base256Short {
-                    position
-                } else {
-                    0
-                },
-                highest_mode: entry.highest_mode.max(mode.index()),
-                switches: entry.switches + usize::from(!ascii_is_empty),
-                ..entry.step((position, State::Ascii), codewords)
+            let run_start = if state == State::Base256Short {
+                position
+            } else {
+                0
             };
-            self.offer(position, state, latch);
+            let latch = Entry::new(
+                entry.codewords() + codewords,
+                run_start,
+                entry.highest_mode().max(mode.index()),
+                entry.switches() + usize::from(!ascii_is_empty),
+            );
+            self.offer((position, State::Ascii), position, state, latch);
         }
     }
 
@@ -399,16 +504,16 @@ impl<'a> Table<'a> {
             return;
         };
         match state {
-            State::Ascii => self.step_ascii(position, &entry),
-            State::C40 => self.step_c40(position, state, &entry, c40::val_size),
-            State::Text => self.step_c40(position, state, &entry, text::val_size),
-            State::X12 => self.step_x12(position, &entry),
-            State::Edifact => self.step_edifact(position, &entry),
-            State::Base256Short | State::Base256Long => self.step_base256(position, state, &entry),
+            State::Ascii => self.step_ascii(position, entry),
+            State::C40 => self.step_c40(position, state, entry, c40::val_size),
+            State::Text => self.step_c40(position, state, entry, text::val_size),
+            State::X12 => self.step_x12(position, entry),
+            State::Edifact => self.step_edifact(position, entry),
+            State::Base256Short | State::Base256Long => self.step_base256(position, state, entry),
         }
     }
 
-    fn step_ascii(&mut self, position: usize, entry: &Entry) {
+    fn step_ascii(&mut self, position: usize, entry: Entry) {
         let rest = &self.data[position..];
         // The writer always writes two digits as a pair
         let (read, codewords) = if ascii::two_digits_coming(rest) {
@@ -416,8 +521,8 @@ impl<'a> Table<'a> {
         } else {
             (1, ascii::encoding_size(&rest[..1]))
         };
-        let next = entry.step((position, State::Ascii), codewords);
-        self.offer(position + read, State::Ascii, next);
+        let from = (position, State::Ascii);
+        self.offer(from, position + read, State::Ascii, entry.step(codewords));
     }
 
     /// Read characters until the last triple of values is full.
@@ -429,7 +534,7 @@ impl<'a> Table<'a> {
         &mut self,
         position: usize,
         state: State,
-        entry: &Entry,
+        entry: Entry,
         val_size: fn(InputChar) -> u8,
     ) {
         let data = self.data;
@@ -448,33 +553,31 @@ impl<'a> Table<'a> {
             let full_triples = values / 3 * 2;
             let open = values % 3;
             if open == 0 {
-                self.offer(i + 1, state, entry.step(from, full_triples));
+                self.offer(from, i + 1, state, entry.step(full_triples));
                 return;
             }
             if i + 1 < data.len() {
                 // fill up the triple, then UNLATCH
-                self.offer(
-                    i + 1,
-                    State::Ascii,
-                    entry.switch_to_ascii(from, full_triples + 3),
-                );
-            } else if let Some(finish) = self.finish_c40(entry.codewords + full_triples, open, ch) {
+                let ascii = entry.switch_to_ascii(full_triples + 3);
+                self.offer(from, i + 1, State::Ascii, ascii);
+            } else if let Some(finish) = self.finish_c40(entry.codewords() + full_triples, open, ch)
+            {
                 self.offer_end(from, entry, finish);
             }
         }
     }
 
-    fn step_x12(&mut self, position: usize, entry: &Entry) {
+    fn step_x12(&mut self, position: usize, entry: Entry) {
         let rest = &self.data[position..];
         if rest.len() <= 2 {
             self.finish(position, State::X12);
         } else if rest[..3].iter().all(|&ch| x12::is_native_x12(ch)) {
-            let next = entry.step((position, State::X12), 2);
-            self.offer(position + 3, State::X12, next);
+            let from = (position, State::X12);
+            self.offer(from, position + 3, State::X12, entry.step(2));
         }
     }
 
-    fn step_edifact(&mut self, position: usize, entry: &Entry) {
+    fn step_edifact(&mut self, position: usize, entry: Entry) {
         let from = (position, State::Edifact);
         let rest = &self.data[position..];
         if rest.len() <= 4 {
@@ -488,15 +591,12 @@ impl<'a> Table<'a> {
         for (read, &codewords) in EDIFACT_EXIT.iter().enumerate().skip(1) {
             // `finish` handles a group that reads all characters
             if read <= encodable && read < rest.len() {
-                self.offer(
-                    position + read,
-                    State::Ascii,
-                    entry.switch_to_ascii(from, codewords),
-                );
+                let ascii = entry.switch_to_ascii(codewords);
+                self.offer(from, position + read, State::Ascii, ascii);
             }
         }
         if encodable == 4 {
-            self.offer(position + 4, State::Edifact, entry.step(from, 3));
+            self.offer(from, position + 4, State::Edifact, entry.step(3));
         }
         if !self.enabled_modes.contains(EncodationType::Ascii) {
             self.end_edifact_in_ascii(position, entry, encodable);
@@ -510,41 +610,38 @@ impl<'a> Table<'a> {
     /// this was the only way, then a plan could need more codewords before the end just
     /// to fill the symbol. The plan can leave EDIFACT inside a group of which `encodable`
     /// characters can be read, or directly after the latch.
-    fn end_edifact_in_ascii(&mut self, position: usize, entry: &Entry, encodable: usize) {
+    fn end_edifact_in_ascii(&mut self, position: usize, entry: Entry, encodable: usize) {
         let rest = &self.data[position..];
         // Of two plans with the same length, the one that stays in EDIFACT is better
-        let entry = Entry {
-            switches: entry.switches + 1,
-            ..*entry
-        };
+        let entry = entry.add_switch();
         for (read, &exit) in EDIFACT_EXIT.iter().enumerate().take(encodable + 1) {
             let ascii_rest = &rest[read..];
             if !(1..=4).contains(&ascii_rest.len()) {
                 continue;
             }
-            let codewords = entry.codewords + exit + ascii::encoding_size(ascii_rest);
+            let codewords = entry.codewords() + exit + ascii::encoding_size(ascii_rest);
             if let Some(codewords) = self.if_it_fits(codewords) {
                 let finish = Finish {
                     codewords,
                     ascii_rest: ascii_rest.len(),
                     explicit_end: true,
                 };
-                self.offer_end((position, State::Edifact), &entry, finish);
+                self.offer_end((position, State::Edifact), entry, finish);
             }
         }
     }
 
-    fn step_base256(&mut self, position: usize, state: State, entry: &Entry) {
+    fn step_base256(&mut self, position: usize, state: State, entry: Entry) {
         if !matches!(self.data[position], InputChar::Byte(_)) {
             return;
         }
         let from = (position, state);
-        let run = position + 1 - entry.run_start;
+        let run = position + 1 - entry.run_start();
         if state == State::Base256Short && run >= BASE256_LONG_RUN {
             // also the second length byte
-            self.offer(position + 1, State::Base256Long, entry.step(from, 2));
+            self.offer(from, position + 1, State::Base256Long, entry.step(2));
         } else {
-            self.offer(position + 1, state, entry.step(from, 1));
+            self.offer(from, position + 1, state, entry.step(1));
         }
     }
 
@@ -559,7 +656,7 @@ impl<'a> Table<'a> {
             return;
         };
         let rest = &self.data[position..];
-        let written = entry.codewords;
+        let written = entry.codewords();
         let finish = match state {
             State::Ascii => self.if_it_fits(written).map(|codewords| Finish {
                 codewords,
@@ -571,10 +668,10 @@ impl<'a> Table<'a> {
             State::X12 => self.finish_x12(written, rest),
             State::Edifact => self.finish_edifact(written, rest),
             State::Base256Short => self.finish_base256_short(written),
-            State::Base256Long => self.finish_base256_long(written, position - entry.run_start),
+            State::Base256Long => self.finish_base256_long(written, position - entry.run_start()),
         };
         if let Some(finish) = finish {
-            self.offer_end((position, state), &entry, finish);
+            self.offer_end((position, state), entry, finish);
         }
     }
 
@@ -697,7 +794,7 @@ impl<'a> Table<'a> {
         let mut run_end = self.data.len() - ascii_rest;
         let (mut position, mut state) = end.last;
         loop {
-            let previous = self.get(position, state).and_then(|entry| entry.previous);
+            let previous = self.links[position][state as usize].follow(position);
             let mode = state.mode();
             if previous.is_none_or(|(_, state)| state.mode() != mode) {
                 let len = run_end - position;
@@ -1014,25 +1111,56 @@ fn test_long_base256_runs() {
     }
 }
 
+/// The largest values fit into an entry and a link.
 #[test]
-fn test_pack_entry() {
-    let entries = [
-        (1559, 3116, 5, 3116, Some((3116, State::Base256Long))),
-        (0, 0, 0, 0, None),
-    ];
-    for (codewords, run_start, highest_mode, switches, previous) in entries {
-        let entry = Entry {
-            codewords,
-            run_start,
-            highest_mode,
-            switches,
-            previous,
-        };
-        let packed = PackedEntry::pack(&entry);
-        assert!(packed.key < PackedEntry::EMPTY.key);
-        assert_eq!(packed.unpack(), Some(entry));
+fn test_entry_limits() {
+    let symbols = SymbolList::with_extended_rectangles();
+    let end = symbols.max_capacity();
+    let capacity = symbols.iter().map(|s| s.num_data_codewords()).max();
+    assert_eq!((end, capacity), (3116, Some(1558)));
+    let fields = |entry: Entry| {
+        (
+            entry.codewords(),
+            entry.run_start(),
+            entry.highest_mode(),
+            entry.switches(),
+        )
+    };
+    for mode in EncodationType::all().into_iter().map(|mode| mode.index()) {
+        let entry = Entry::new(1559, end, mode, end);
+        assert_eq!(fields(entry), (1559, end, mode, end));
+        assert!(entry.is_better_than(Entry::EMPTY));
+        assert_eq!(entry.link().follow(end), None);
+
+        // four C40 values for each character
+        let next = entry.step(end * 4 / 3 * 2);
+        assert_eq!(fields(next), (1559 + end * 4 / 3 * 2, end, mode, end));
+        let ascii = entry.switch_to_ascii(1);
+        assert_eq!(fields(ascii), (1560, 0, mode, end + 1));
+
+        for state in State::ALL {
+            for previous in [(0, state), (end, state)] {
+                let linked = entry.with_link(Link::new(previous, end));
+                assert_eq!(linked.link().follow(end), Some(previous));
+                assert_eq!(fields(linked), fields(entry));
+            }
+        }
     }
-    assert_eq!(PackedEntry::EMPTY.unpack(), None);
+}
+
+/// A triple that stays open for the complete data makes the window as long as the data.
+#[test]
+fn test_long_open_triple() {
+    // In Text `a` has one value and 0xe4 has three
+    let data = [vec![b'a'], vec![0xe4; 600]].concat();
+    let cost = cost(
+        &super::input(&data),
+        0,
+        &SymbolList::default(),
+        EncodationType::Text,
+    );
+    // the latch, 600 triples, and one more for the last open value
+    assert_eq!(cost, Some(1 + 1200 + 2 + 1));
 }
 
 /// The other modes do not start before two digits, but this must not make a plan longer.

@@ -7,7 +7,7 @@
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use flagset::FlagSet;
 
-use super::{EDIFACT_EXIT, Table, is_digit_pair};
+use super::{EDIFACT_EXIT, Table, Window, is_digit_pair};
 use crate::{
     encodation::{InputChar, ascii, c40, edifact, encodation_type::EncodationType, text, x12},
     symbol_size::SymbolList,
@@ -55,7 +55,8 @@ pub(crate) fn exact_cost(
         symbol_list,
         enabled_modes,
         max_codewords: 0,
-        entries: Vec::new(),
+        window: Window::new(),
+        links: Vec::new(),
         best_end: None,
     };
     let capacity = symbol_list.iter().map(|s| s.num_data_codewords()).max()?;
