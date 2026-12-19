@@ -26,7 +26,7 @@ pub(crate) struct Plan {
 /// Characters that are encoded in one mode, without a switch in between.
 ///
 /// A run is only empty if the end of data rules of its mode encode all characters after it
-/// in ASCII, or if EDIFACT switches to ASCII at once. ASCII and Base256 runs are never empty.
+/// in ASCII. ASCII and Base256 runs are never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Run {
     pub mode: EncodationType,

@@ -192,6 +192,10 @@ impl PackedEntry {
 }
 
 /// How a mode encodes the rest of the data.
+///
+/// This has the same form for all modes, so the search can compare plans without knowing
+/// their modes. ASCII and Base256 encode all characters themselves, so their `ascii_rest` is
+/// always 0.
 #[derive(Debug, Clone, Copy)]
 struct Finish {
     /// All codewords before the padding, also those from before the search.
@@ -210,9 +214,6 @@ struct End {
     switches: usize,
     /// The last entry of the plan. The mode encodes the rest from there.
     last: (usize, State),
-    /// Does the plan switch to ASCII for the last characters, although ASCII is not
-    /// enabled? If not, the end of data rules of the last mode use ASCII for them.
-    ascii_is_switch: bool,
 }
 
 impl End {
@@ -310,12 +311,7 @@ impl<'a> Table<'a> {
             highest_mode: entry.highest_mode,
             switches: entry.switches,
             last,
-            ascii_is_switch: false,
         };
-        self.use_if_better(end);
-    }
-
-    fn use_if_better(&mut self, end: End) {
         if self.best_end.is_none_or(|best| end.key() < best.key()) {
             self.best_end = Some(end);
         }
@@ -516,6 +512,11 @@ impl<'a> Table<'a> {
     /// characters can be read, or directly after the latch.
     fn end_edifact_in_ascii(&mut self, position: usize, entry: &Entry, encodable: usize) {
         let rest = &self.data[position..];
+        // Of two plans with the same length, the one that stays in EDIFACT is better
+        let entry = Entry {
+            switches: entry.switches + 1,
+            ..*entry
+        };
         for (read, &exit) in EDIFACT_EXIT.iter().enumerate().take(encodable + 1) {
             let ascii_rest = &rest[read..];
             if !(1..=4).contains(&ascii_rest.len()) {
@@ -523,17 +524,12 @@ impl<'a> Table<'a> {
             }
             let codewords = entry.codewords + exit + ascii::encoding_size(ascii_rest);
             if let Some(codewords) = self.if_it_fits(codewords) {
-                self.use_if_better(End {
-                    finish: Finish {
-                        codewords,
-                        ascii_rest: ascii_rest.len(),
-                        explicit_end: true,
-                    },
-                    highest_mode: entry.highest_mode,
-                    switches: entry.switches + 1,
-                    last: (position, State::Edifact),
-                    ascii_is_switch: true,
-                });
+                let finish = Finish {
+                    codewords,
+                    ascii_rest: ascii_rest.len(),
+                    explicit_end: true,
+                };
+                self.offer_end((position, State::Edifact), &entry, finish);
             }
         }
     }
@@ -697,13 +693,6 @@ impl<'a> Table<'a> {
             ..
         } = end.finish;
         let mut runs = vec![];
-        if end.ascii_is_switch {
-            runs.push(Run {
-                mode: EncodationType::Ascii,
-                len: ascii_rest,
-                explicit_end: true,
-            });
-        }
         // The end of the run that is active at `position`
         let mut run_end = self.data.len() - ascii_rest;
         let (mut position, mut state) = end.last;
@@ -730,10 +719,7 @@ impl<'a> Table<'a> {
             }
         }
         runs.reverse();
-        Plan {
-            runs,
-            ascii_rest: if end.ascii_is_switch { 0 } else { ascii_rest },
-        }
+        Plan { runs, ascii_rest }
     }
 }
 
@@ -866,14 +852,6 @@ fn test_edifact_ends_in_ascii() {
     check(b"10ABC!3", fnc1, C40 | X12 | Edifact | Base256, Some(8));
     // X12 and EDIFACT have the same length for the first three characters
     check(b" 1C 01Ac", fnc1, X12 | Edifact | Base256, Some(9));
-
-    let ends_in_ascii = |data: &[u8], left| {
-        let expected = vec![(data.len(), Edifact), (left, Ascii), (0, Ascii)];
-        assert_eq!(switches(data, Edifact), Some(expected), "{data:?}");
-    };
-    ends_in_ascii(b"aaa", 3);
-    ends_in_ascii(b"AAAAaaaa", 4);
-    ends_in_ascii(b"AAAAAAAaa", 2);
 }
 
 /// A switch between two modes goes through ASCII, but the plan does not list this.
@@ -897,11 +875,13 @@ fn test_switches() {
     }
 }
 
-/// If the end of data rules of C40 encode the last character in ASCII, this is not a switch.
+/// If the end of data rules encode the last characters in ASCII, this is not a switch.
 #[test]
 fn test_switches_with_ascii_rest() {
     use EncodationType::*;
     assert_eq!(switches(b"AAAA", C40), Some(vec![(4, C40), (0, C40)]));
+    let expected = vec![(3, Edifact), (0, Edifact)];
+    assert_eq!(switches(b"aaa", Edifact), Some(expected));
 }
 
 /// One case for each way to end a mode. The symbols have space for 3, 5, 8, 10, 12 and more
@@ -952,13 +932,10 @@ fn test_runs_at_the_end() {
     check(b"AAAA", Edifact.into(), &[(Edifact, 4, false)], 0);
     check(b"AA", Edifact.into(), &[(Edifact, 0, false)], 2);
     check(b"AAA", Edifact.into(), &[(Edifact, 3, true)], 0);
-    // a switch to ASCII, although it is not enabled
-    check(
-        b"aaa",
-        Edifact.into(),
-        &[(Edifact, 0, true), (Ascii, 3, true)],
-        0,
-    );
+    // more codewords are free, so ASCII needs the UNLATCH
+    check(b"aaa", Edifact.into(), &[(Edifact, 0, true)], 3);
+    check(b"AAAAaaaa", Edifact.into(), &[(Edifact, 4, true)], 4);
+    check(b"AAAAAAAaa", Edifact.into(), &[(Edifact, 7, true)], 2);
 
     // the run fills the symbol or not, with one or two length bytes
     for (len, explicit_end) in [(1, false), (2, true), (277, true), (278, false)] {

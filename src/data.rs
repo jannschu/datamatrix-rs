@@ -167,9 +167,8 @@ pub(crate) fn encode_input_unpadded_len(
 /// The encoding starts in ASCII, so there is no entry if the first characters are encoded in
 /// ASCII. The last entry always has 0 characters left and the mode at the end of the plan.
 ///
-/// If ASCII is not enabled, the plan can still use it after EDIFACT for at most the last
-/// four characters. If it switches to EDIFACT only for this, then there are two entries with
-/// the same number of characters left.
+/// The end of data rules of C40, Text, X12 and EDIFACT can encode the last characters in
+/// ASCII, at most four, also if ASCII is not enabled. There is no entry for this.
 ///
 /// The plan is chosen to obtain a minimal encoding size. If there are multiple
 /// solutions, the function prefers plans with less "complex" modes, and then plans
