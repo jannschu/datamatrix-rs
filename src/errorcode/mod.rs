@@ -195,33 +195,81 @@ pub fn encode_error(data: &[u8], size: SymbolSize) -> Vec<u8> {
     let setup = size.block_setup();
     let num_codewords = size.num_data_codewords();
     assert!(data.len() == num_codewords);
-    let r#gen = generator(setup.num_ecc_per_block);
+    let multiples = Multiples::new(generator(setup.num_ecc_per_block));
     // For bigger symbol sizes the data is split up into interleaved blocks
     // for which an error code is computed individually. we store
     // the error blocks interleaved in the returned result.
     let stride = setup.num_ecc_blocks;
-    let mut ecc = vec![0; setup.num_ecc_per_block + 1];
     let mut full_ecc = vec![0; setup.num_ecc_per_block * setup.num_ecc_blocks];
     for block in 0..setup.num_ecc_blocks {
-        ecc.fill(0);
         let strided_data_input = (block..data.len()).step_by(stride).map(|i| data[i]);
-        ecc_block(strided_data_input, r#gen, &mut ecc);
+        let ecc = ecc_block(strided_data_input, &multiples);
 
         // copy block interleaved to result vector
-        for (result, ecc_i) in full_ecc
-            .iter_mut()
-            .skip(block)
-            .step_by(stride)
-            .zip(&ecc[..setup.num_ecc_per_block])
-        {
+        for (result, ecc_i) in full_ecc.iter_mut().skip(block).step_by(stride).zip(ecc) {
             debug_assert_eq!(*result, 0);
-            *result = *ecc_i;
+            *result = ecc_i;
         }
     }
     full_ecc
 }
 
-fn ecc_block<T: Iterator<Item = u8>>(data: T, g: &[u8], ecc: &mut [u8]) {
+/// Coefficients of a polynomial, eight in each word. The first one is in the lowest bits.
+type Words = [u64; MAX_ECC_WORDS];
+
+/// Number of words for the longest error code of a block, which has 68 bytes.
+const MAX_ECC_WORDS: usize = 9;
+
+/// The products of a generator polynomial with all values of one half of a byte.
+///
+/// A product with any byte is the sum of one row from each table. The tables need 2.3 KB on
+/// the stack. It takes about 0.1 µs to fill them, so they are not stored for all generators.
+struct Multiples {
+    len: usize,
+    /// Products with 0 to 15.
+    low: [Words; 16],
+    /// Products with 0, 16, 32, ..., 240.
+    high: [Words; 16],
+}
+
+impl Multiples {
+    /// The first coefficient of `g` is always 1, and it is not in the products.
+    fn new(g: &[u8]) -> Self {
+        let mut product = [0; MAX_ECC_WORDS];
+        for (word, bytes) in product.iter_mut().zip(g[1..].chunks(8)) {
+            let mut padded = [0; 8];
+            padded[..bytes.len()].copy_from_slice(bytes);
+            *word = u64::from_le_bytes(padded);
+        }
+        let mut multiples = Self {
+            len: g.len() - 1,
+            low: [[0; MAX_ECC_WORDS]; 16],
+            high: [[0; MAX_ECC_WORDS]; 16],
+        };
+        for table in [&mut multiples.low, &mut multiples.high] {
+            for bit in [1, 2, 4, 8] {
+                // `product` is the product with this bit, add it to all rows before
+                let (before, rows) = table.split_at_mut(bit);
+                for (row, before) in rows.iter_mut().zip(before) {
+                    *row = core::array::from_fn(|i| before[i] ^ product[i]);
+                }
+                product = product.map(times_x);
+            }
+        }
+        multiples
+    }
+}
+
+/// Multiply eight coefficients with x in GF(256).
+fn times_x(word: u64) -> u64 {
+    const LOWEST_BITS: u64 = 0x0101_0101_0101_0101;
+    // If there is an x^8 after this, then subtract the polynomial 301 (0x12D)
+    let carry = (word >> 7) & LOWEST_BITS;
+    ((word & (0x7F * LOWEST_BITS)) << 1) ^ (carry * 0x2D)
+}
+
+/// Compute the error code of one block.
+fn ecc_block(data: impl Iterator<Item = u8>, g: &Multiples) -> impl Iterator<Item = u8> {
     // Let d be the data polynomical (n coefficients) and g the generating polynomical
     // with k + 1 coefficients.
     //
@@ -234,17 +282,22 @@ fn ecc_block<T: Iterator<Item = u8>>(data: T, g: &[u8], ecc: &mut [u8]) {
     //
     //     d(x) * x^k - r(x)
     //
-    // is then divisible by g. The first n bytes will contain the data, and
-    // the last k the error code, i.e., the coefficient of r. The algorithm
-    // is modified to not compute q and store r directly in ecc. The ecc
-    // array is used to store intermediate results.
-    let ecc_len = g.len() - 1;
+    // is then divisible by g. The algorithm is modified to not compute q. The
+    // coefficients of r are in `rest`, the first one is for the highest power.
+    let num_words = g.len.div_ceil(8);
+    // One more word, which is always 0, to shift into the last one
+    let mut rest = [0u64; MAX_ECC_WORDS + 1];
     for a in data {
-        let k = GF(ecc[0]) + GF(a);
-        for j in 0..ecc_len {
-            ecc[j] = (GF(ecc[j + 1]) + k * GF(g[j + 1])).into();
+        let [first, ..] = rest[0].to_le_bytes();
+        let factor = usize::from(first ^ a);
+        let low = &g.low[factor % 16][..num_words];
+        let high = &g.high[factor / 16][..num_words];
+        for i in 0..num_words {
+            let shifted = rest[i] >> 8 | rest[i + 1] << 56;
+            rest[i] = shifted ^ low[i] ^ high[i];
         }
     }
+    rest.into_iter().flat_map(u64::to_le_bytes).take(g.len)
 }
 
 #[test]
@@ -252,7 +305,32 @@ fn ecc_block_1() {
     // The test case was computed with the Python script
     let data = [23, 40, 11];
     let g = GENERATOR_POLYNOMIALS[0];
-    let mut ecc = vec![0; 5 + 1];
-    ecc_block(data.iter().cloned(), g, &mut ecc);
-    assert_eq!(ecc[..5], vec![255, 207, 37, 244, 81]);
+    let ecc: Vec<u8> = ecc_block(data.into_iter(), &Multiples::new(g)).collect();
+    assert_eq!(ecc, [255, 207, 37, 244, 81]);
+}
+
+/// Compare with a simple polynomial division, one coefficient at a time.
+#[test]
+fn ecc_block_is_remainder() {
+    let mut random = crate::test::random_bytes();
+    for g in GENERATOR_POLYNOMIALS {
+        for data_len in [1, 2, 50, 200] {
+            // also zeros, at the start and later
+            let data: Vec<u8> = (0..data_len)
+                .map(|i| if i % 7 == 0 { 0 } else { random() })
+                .collect();
+            let mut dividend: Vec<GF> = data.iter().copied().map(GF).collect();
+            dividend.resize(data_len + g.len() - 1, GF(0));
+            for i in 0..data_len {
+                let factor = dividend[i];
+                for (j, &coefficient) in g.iter().enumerate() {
+                    dividend[i + j] += factor * GF(coefficient);
+                }
+            }
+            let ecc: Vec<GF> = ecc_block(data.into_iter(), &Multiples::new(g))
+                .map(GF)
+                .collect();
+            assert_eq!(ecc, dividend[data_len..]);
+        }
+    }
 }
