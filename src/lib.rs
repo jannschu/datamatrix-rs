@@ -197,9 +197,7 @@ impl DataMatrix {
         data: &[u8],
         symbol_list: I,
     ) -> Result<DataMatrix, DataEncodingError> {
-        DataMatrixBuilder::new()
-            .with_symbol_list(symbol_list)
-            .encode(data)
+        DataMatrixBuilder::for_symbols(symbol_list.into()).encode(data)
     }
 
     /// Encode a string as a Data Matrix (ECC200).
@@ -209,9 +207,7 @@ impl DataMatrix {
         text: &str,
         symbol_list: I,
     ) -> Result<DataMatrix, DataEncodingError> {
-        DataMatrixBuilder::new()
-            .with_symbol_list(symbol_list)
-            .encode_str(text)
+        DataMatrixBuilder::for_symbols(symbol_list.into()).encode_str(text)
     }
 
     /// Encode data as a GS1 Data Matrix.
@@ -265,9 +261,7 @@ impl DataMatrix {
         segments: &[data::Segment],
         symbol_list: I,
     ) -> Result<DataMatrix, DataEncodingError> {
-        DataMatrixBuilder::new()
-            .with_symbol_list(symbol_list)
-            .encode_segments(segments)
+        DataMatrixBuilder::for_symbols(symbol_list.into()).encode_segments(segments)
     }
 
     /// Append error correction to data codewords and build the symbol.
@@ -294,9 +288,14 @@ pub struct DataMatrixBuilder {
 
 impl DataMatrixBuilder {
     pub fn new() -> Self {
+        Self::for_symbols(SymbolList::default())
+    }
+
+    /// Like `new()` and `with_symbol_list()`, but without creating the default list.
+    fn for_symbols(symbol_list: SymbolList) -> Self {
         Self {
             encodation_types: EncodationType::all(),
-            symbol_list: SymbolList::default(),
+            symbol_list,
             use_macros: true,
             fnc1_start: false,
         }

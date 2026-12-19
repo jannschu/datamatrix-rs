@@ -922,11 +922,13 @@ impl PartialOrd for SymbolSize {
 
 impl Ord for SymbolSize {
     fn cmp(&self, other: &Self) -> Ordering {
-        fn key(obj: &SymbolSize) -> (usize, usize) {
+        fn diagonal(obj: &SymbolSize) -> usize {
             let bs = obj.block_setup();
-            (obj.num_data_codewords(), bs.width.pow(2) + bs.height.pow(2))
+            bs.width.pow(2) + bs.height.pow(2)
         }
-        key(self).cmp(&key(other))
+        self.num_data_codewords()
+            .cmp(&other.num_data_codewords())
+            .then_with(|| diagonal(self).cmp(&diagonal(other)))
     }
 }
 
