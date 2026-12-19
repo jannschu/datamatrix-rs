@@ -234,13 +234,13 @@ impl<M: Bit> MatrixMap<M> {
             bits[idx(i, w - 1)] = M::HIGH;
         }
 
-        // copy the data
-        for (b_i, b) in self.entries.iter().enumerate() {
-            let mut i = b_i / self.width;
-            i += 1 + (i / blk_h) * 2;
-            let mut j = b_i % self.width;
-            j += 1 + (j / blk_w) * 2;
-            bits[idx(i, j)] = *b;
+        // copy the data, the alignment patterns are between the blocks
+        for (i, row) in self.entries.chunks_exact(self.width).enumerate() {
+            let row_start = idx(i + 1 + i / blk_h * 2, 1);
+            for (j, block) in row.chunks_exact(blk_w).enumerate() {
+                let start = row_start + j * (blk_w + 2);
+                bits[start..start + blk_w].copy_from_slice(block);
+            }
         }
 
         Bitmap { width: w, bits }
