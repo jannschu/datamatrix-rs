@@ -4,6 +4,7 @@ use core::iter::{Extend, FromIterator, IntoIterator};
 use core::ops::RangeBounds;
 
 use alloc::collections::BTreeSet;
+use arrayvec::ArrayVec;
 
 #[cfg(test)]
 use alloc::{vec, vec::Vec};
@@ -15,6 +16,9 @@ use enum_iterator::{Sequence, all};
 use pretty_assertions::assert_eq;
 
 type SymbolCollection = BTreeSet<SymbolSize>;
+
+/// See [`SymbolList::data_capacities`].
+pub(crate) type DataCapacities = ArrayVec<u16, { SYMBOL_SIZES.len() }>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Set of [symbol sizes](SymbolSize) the encoder is allowed to use.
@@ -137,12 +141,12 @@ impl SymbolList {
             .copied()
     }
 
-    /// Codewords left in the smallest symbol that can still hold `size_used` codewords.
-    ///
-    /// Returns `None` if no symbol in the list is big enough.
-    pub(crate) fn space_left_for(&self, size_used: usize) -> Option<usize> {
-        self.first_symbol_big_enough_for(size_used)
-            .map(|symbol| symbol.num_data_codewords() - size_used)
+    /// The number of data codewords of each symbol, the smallest first.
+    pub(crate) fn data_capacities(&self) -> DataCapacities {
+        self.symbols
+            .iter()
+            .map(|symbol| symbol.num_data_codewords() as u16)
+            .collect()
     }
 
     pub(crate) fn upper_limit_for_number_of_codewords(&self, input_len: usize) -> Option<usize> {

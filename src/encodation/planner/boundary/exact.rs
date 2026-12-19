@@ -52,7 +52,7 @@ pub(crate) fn exact_cost(
     // only for the end of data rules
     let table = Table {
         data,
-        symbol_list,
+        capacities: symbol_list.data_capacities(),
         enabled_modes,
         max_codewords: 0,
         window: Window::new(),

@@ -22,7 +22,7 @@ use flagset::FlagSet;
 use super::{Plan, Run};
 use crate::{
     encodation::{InputChar, ascii, c40, edifact, encodation_type::EncodationType, text, x12},
-    symbol_size::SymbolList,
+    symbol_size::{DataCapacities, SymbolList},
 };
 
 #[cfg(test)]
@@ -323,7 +323,7 @@ impl End {
 
 struct Table<'a> {
     data: &'a [InputChar],
-    symbol_list: &'a SymbolList,
+    capacities: DataCapacities,
     enabled_modes: FlagSet<EncodationType>,
     /// Entries with more codewords than this cannot fit into any symbol.
     max_codewords: usize,
@@ -338,20 +338,21 @@ impl<'a> Table<'a> {
     fn search(
         data: &'a [InputChar],
         written: usize,
-        symbol_list: &'a SymbolList,
+        symbol_list: &SymbolList,
         enabled_modes: FlagSet<EncodationType>,
     ) -> Option<(Self, End)> {
         // Do not allocate a table for data that cannot fit
         if data.len() > symbol_list.max_capacity() {
             return None;
         }
-        let capacity = symbol_list.iter().map(|s| s.num_data_codewords()).max()?;
+        let capacities = symbol_list.data_capacities();
+        let largest = usize::from(*capacities.last()?);
         let mut table = Self {
             data,
-            symbol_list,
+            capacities,
             enabled_modes,
             // A Base256 run that fills the symbol does not need its second length byte
-            max_codewords: capacity + 1,
+            max_codewords: largest + 1,
             window: Window::new(),
             links: Vec::with_capacity(data.len() + 1),
             best_end: None,
@@ -693,7 +694,7 @@ impl<'a> Table<'a> {
     ///
     /// The full triples are in `written`, and `last` is the last character.
     fn finish_c40(&self, written: usize, open: usize, last: InputChar) -> Option<Finish> {
-        let free = self.symbol_list.space_left_for(written + open)? + open;
+        let free = self.space_left_for(written + open)? + open;
         let ascii_size = ascii::encoding_size(&[last]);
         match (open, free) {
             // the last character in ASCII, with UNLATCH if two codewords are free
@@ -713,7 +714,7 @@ impl<'a> Table<'a> {
     /// the UNLATCH for the padding, which needs ASCII.
     fn finish_at_boundary(&self, written: usize, rest: &[InputChar]) -> Option<Finish> {
         let codewords = written + ascii::encoding_size(rest);
-        let free = self.symbol_list.space_left_for(codewords)?;
+        let free = self.space_left_for(codewords)?;
         Some(Finish {
             codewords: codewords + usize::from(free > 0),
             ascii_rest: rest.len(),
@@ -741,7 +742,7 @@ impl<'a> Table<'a> {
         // for control characters.
         let ascii_size = ascii::encoding_size(rest);
         if ascii_size <= 2 {
-            let free = self.symbol_list.space_left_for(written + ascii_size)? + ascii_size;
+            let free = self.space_left_for(written + ascii_size)? + ascii_size;
             if free <= 2 {
                 return Some(Finish {
                     codewords: written + ascii_size,
@@ -772,14 +773,14 @@ impl<'a> Table<'a> {
             codewords: written,
             ascii_rest: 0,
             // If the run fills the symbol, then the length byte is 0
-            explicit_end: self.symbol_list.space_left_for(written)? > 0,
+            explicit_end: self.space_left_for(written)? > 0,
         })
     }
 
     /// Finish a Base256 run with two length bytes in `written`.
     fn finish_base256_long(&self, written: usize, run: usize) -> Option<Finish> {
         // If the run fills the symbol, then one length byte with a 0 is sufficient
-        let fills_symbol = self.symbol_list.space_left_for(written - 1)? == 0;
+        let fills_symbol = self.space_left_for(written - 1)? == 0;
         if !fills_symbol && run > BASE256_MAX_RUN {
             return None;
         }
@@ -791,9 +792,18 @@ impl<'a> Table<'a> {
     }
 
     fn if_it_fits(&self, codewords: usize) -> Option<usize> {
-        self.symbol_list
-            .space_left_for(codewords)
-            .map(|_| codewords)
+        self.space_left_for(codewords).map(|_| codewords)
+    }
+
+    /// Codewords left in the smallest symbol that can still hold `used` codewords.
+    ///
+    /// Returns `None` if no symbol is big enough.
+    fn space_left_for(&self, used: usize) -> Option<usize> {
+        self.capacities
+            .iter()
+            .map(|&capacity| usize::from(capacity))
+            .find(|&capacity| capacity >= used)
+            .map(|capacity| capacity - used)
     }
 
     /// Follow the links back to the start and collect the runs.
