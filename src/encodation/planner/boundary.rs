@@ -55,8 +55,29 @@ pub(crate) fn optimize(
     symbol_list: &SymbolList,
     enabled_modes: FlagSet<EncodationType>,
 ) -> Option<Plan> {
+    if !data.is_empty() && ascii_is_best(data, enabled_modes) {
+        let codewords = written + ascii::encoding_size(data);
+        symbol_list.first_symbol_big_enough_for(codewords)?;
+        return Some(Plan {
+            runs: vec![Run {
+                mode: EncodationType::Ascii,
+                len: data.len(),
+                explicit_end: true,
+            }],
+            ascii_rest: 0,
+        });
+    }
     let (table, end) = Table::search(data, written, symbol_list, enabled_modes)?;
     Some(table.plan(&end))
+}
+
+/// Is a search not necessary, because the best plan has only ASCII?
+///
+/// This is the case if no other mode is enabled, or if there are only digits. No mode can
+/// encode more than two digits in one codeword, and ASCII does this without a latch.
+fn ascii_is_best(data: &[InputChar], enabled_modes: FlagSet<EncodationType>) -> bool {
+    enabled_modes.contains(EncodationType::Ascii)
+        && (enabled_modes == EncodationType::Ascii || data.iter().all(|ch| ch.is_ascii_digit()))
 }
 
 /// Number of data codewords that the plan of [`optimize`] needs, without `written`.
@@ -1172,6 +1193,50 @@ fn test_entry_limits() {
             }
         }
     }
+}
+
+/// The plans without a search are the same as the plans of the search.
+#[test]
+fn test_ascii_without_search() {
+    use EncodationType::*;
+    let digits = |len| super::input(&b"0123456789".repeat(312)[..len]);
+    let mut inputs: Vec<Vec<InputChar>> = (0..=26).map(digits).collect();
+    inputs.extend([3115, 3116, 3117].map(digits));
+    inputs.extend([&b"a12"[..], b"1a23", b"123a", b"Hello 2024!", b"\xe4\xf61"].map(super::input));
+    inputs.push([digits(3), vec![InputChar::Fnc1], digits(4)].concat());
+    inputs.push([digits(1), vec![InputChar::Eci(20_000)], digits(1)].concat());
+
+    let symbol_lists = [
+        SymbolList::default(),
+        // 3 and 12 data codewords
+        crate::SymbolSize::Square10.into(),
+        crate::SymbolSize::Square16.into(),
+    ];
+    for modes in [
+        Ascii.into(),
+        Ascii | C40,
+        Ascii | Edifact | Base256,
+        EncodationType::all(),
+        C40 | X12,
+    ] {
+        for symbols in &symbol_lists {
+            for (data, written) in inputs.iter().flat_map(|data| [(data, 0), (data, 1)]) {
+                let searched = Table::search(data, written, symbols, modes)
+                    .map(|(table, end)| table.plan(&end));
+                let plan = optimize(data, written, symbols, modes);
+                assert_eq!(plan, searched, "{data:?} {written} {modes:?} {symbols:?}");
+            }
+        }
+    }
+
+    // the digits fill the symbol, and one more does not fit
+    let fits = |len, written, symbols: &SymbolList| {
+        optimize(&digits(len), written, symbols, EncodationType::all()).is_some()
+    };
+    let [all, square10, _] = &symbol_lists;
+    assert!(fits(3116, 0, all) && !fits(3117, 0, all));
+    assert!(fits(6, 0, square10) && !fits(7, 0, square10));
+    assert!(fits(4, 1, square10) && !fits(5, 1, square10));
 }
 
 /// A triple that stays open for the complete data makes the window as long as the data.
