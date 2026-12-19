@@ -2,94 +2,12 @@ use alloc::{vec, vec::Vec};
 
 use flagset::FlagSet;
 
-use super::{DataEncodingError, EncodingContext, InputChar, encodation_type::EncodationType};
+use super::{DataEncodingError, encodation_type::EncodationType};
 use crate::data::{Segment, decode_data, encode_data};
 use crate::symbol_size::SymbolList;
 
 #[cfg(test)]
 use pretty_assertions::assert_eq;
-
-/// Encodation context that is only used in tests.
-pub(super) struct TestEncodingContext {
-    /// Contains bytes that were consumed by the parser.
-    pub(super) removed: Vec<InputChar>,
-    pub(super) data: Vec<InputChar>,
-    pub(super) codewords: Vec<u8>,
-    pub(super) mode: EncodationType,
-    /// Available size in the symbol.
-    size: usize,
-    /// Number times `maybe_switch_mode` is called until it returns true.
-    count: isize,
-}
-
-impl TestEncodingContext {
-    pub fn new(data: Vec<InputChar>, size: usize, count: isize) -> Self {
-        Self {
-            data,
-            codewords: Vec::new(),
-            size,
-            count,
-            mode: EncodationType::Ascii,
-            removed: Vec::new(),
-        }
-    }
-}
-
-impl EncodingContext for TestEncodingContext {
-    fn maybe_switch_mode(&mut self) -> Result<bool, DataEncodingError> {
-        self.count -= 1;
-        Ok(self.count == 0)
-    }
-
-    fn symbol_size_left(&mut self, extra_codewords: usize) -> Option<usize> {
-        let needed = self.codewords().len() + extra_codewords;
-        if needed > self.size {
-            None
-        } else {
-            Some(self.size - needed)
-        }
-    }
-
-    fn eat(&mut self) -> Option<InputChar> {
-        if self.data.is_empty() {
-            None
-        } else {
-            let removed = self.data.remove(0);
-            self.removed.push(removed);
-            Some(removed)
-        }
-    }
-
-    fn backup(&mut self, steps: usize) {
-        for i in self.removed.iter().rev().take(steps) {
-            self.data.insert(0, *i);
-        }
-    }
-
-    fn rest(&self) -> &[InputChar] {
-        &self.data
-    }
-
-    fn push(&mut self, ch: u8) {
-        self.codewords.push(ch);
-    }
-
-    fn replace(&mut self, index: usize, ch: u8) {
-        self.codewords[index] = ch;
-    }
-
-    fn insert(&mut self, index: usize, ch: u8) {
-        self.codewords.insert(index, ch);
-    }
-
-    fn set_ascii_until_end(&mut self) {
-        self.mode = EncodationType::Ascii;
-    }
-
-    fn codewords(&self) -> &[u8] {
-        &self.codewords
-    }
-}
 
 #[cfg(test)]
 fn enc(data: &[u8]) -> Vec<u8> {

@@ -21,8 +21,6 @@ mod tests;
 #[cfg(test)]
 mod proptests;
 
-// Only tests use it for now
-#[cfg(test)]
 mod writer;
 
 pub use encodation_type::EncodationType;
@@ -133,124 +131,11 @@ fn input_ends_with(data: &[InputChar], pat: &[u8]) -> bool {
             .all(|(b, c)| c == b)
 }
 
-trait EncodingContext {
-    /// Look ahead and switch the mode if necessary.
-    ///
-    /// Return `true` if the mode was switched.
-    fn maybe_switch_mode(&mut self) -> Result<bool, DataEncodingError>;
-
-    /// Compute how much space would be left in the symbol.
-    ///
-    /// `extra_codewords` is the number of additional codewords to be written.
-    /// This number is not included in the left space. So if the symbol has
-    /// two spaces left and `extra_codewords` is 1, then the function returns `Some(1)`.
-    fn symbol_size_left(&mut self, extra_codewords: usize) -> Option<usize>;
-
-    fn eat(&mut self) -> Option<InputChar>;
-
-    fn backup(&mut self, steps: usize);
-
-    fn rest(&self) -> &[InputChar];
-
-    fn push(&mut self, ch: u8);
-
-    fn replace(&mut self, index: usize, ch: u8);
-
-    fn insert(&mut self, index: usize, ch: u8);
-
-    /// Get the codewords written so far.
-    fn codewords(&self) -> &[u8];
-
-    fn set_ascii_until_end(&mut self);
-
-    /// Number of characters yet to be encoded.
-    fn characters_left(&self) -> usize {
-        self.rest().len()
-    }
-
-    /// Are there more characters to process?
-    fn has_more_characters(&self) -> bool {
-        !self.rest().is_empty()
-    }
-}
-
 pub(crate) struct GenericDataEncoder<'a> {
     data: &'a [InputChar],
-    input: &'a [InputChar],
-    encodation: EncodationType,
     symbol_list: &'a SymbolList,
-    planned_switches: Vec<(usize, EncodationType)>,
-    new_mode: Option<u8>,
     codewords: Vec<u8>,
     enabled_modes: FlagSet<EncodationType>,
-}
-
-impl<'a> EncodingContext for GenericDataEncoder<'a> {
-    fn maybe_switch_mode(&mut self) -> Result<bool, DataEncodingError> {
-        let chars_left = self.characters_left();
-        assert!(
-            chars_left >= self.planned_switches[0].0,
-            "expected to call maybe_switch_mode when {} chars left, but now {}",
-            self.planned_switches[0].0,
-            chars_left
-        );
-        let new_mode = if chars_left > 0 && chars_left == self.planned_switches[0].0 {
-            let switch = self.planned_switches.remove(0);
-            switch.1
-        } else {
-            self.encodation
-        };
-        let switch = new_mode != self.encodation;
-        if switch {
-            // switch to new mode if not ASCII
-            self.encodation = new_mode;
-            if !new_mode.is_ascii() {
-                self.new_mode = Some(new_mode.latch_from_ascii());
-            }
-        }
-        Ok(switch)
-    }
-
-    fn symbol_size_left(&mut self, extra_codewords: usize) -> Option<usize> {
-        self.symbol_list
-            .space_left_for(self.codewords.len() + extra_codewords)
-    }
-
-    fn eat(&mut self) -> Option<InputChar> {
-        let (ch, rest) = self.data.split_first()?;
-        self.data = rest;
-        Some(*ch)
-    }
-
-    fn backup(&mut self, steps: usize) {
-        let offset = (self.input.len() - self.data.len()) - steps;
-        self.data = &self.input[offset..];
-    }
-
-    fn rest(&self) -> &[InputChar] {
-        self.data
-    }
-
-    fn push(&mut self, ch: u8) {
-        self.codewords.push(ch);
-    }
-
-    fn codewords(&self) -> &[u8] {
-        &self.codewords
-    }
-
-    fn replace(&mut self, index: usize, ch: u8) {
-        self.codewords[index] = ch;
-    }
-
-    fn insert(&mut self, index: usize, ch: u8) {
-        self.codewords.insert(index, ch);
-    }
-
-    fn set_ascii_until_end(&mut self) {
-        self.encodation = EncodationType::Ascii;
-        self.planned_switches = vec![(0, EncodationType::Ascii)];
-    }
 }
 
 impl<'a> GenericDataEncoder<'a> {
@@ -299,12 +184,8 @@ impl<'a> GenericDataEncoder<'a> {
         }
         Self {
             data,
-            input: data,
             symbol_list,
-            new_mode: None,
-            encodation: EncodationType::Ascii,
             codewords,
-            planned_switches: vec![],
             enabled_modes,
         }
     }
@@ -345,8 +226,6 @@ impl<'a> GenericDataEncoder<'a> {
             if body.len() >= head.len() + MACRO_TRAIL.len() && input_starts_with(body, head) {
                 self.codewords.push(cw);
                 self.data = &body[head.len()..body.len() - MACRO_TRAIL.len()];
-                // `backup()` needs `data` to be the end of `input`
-                self.input = self.data;
                 break;
             }
         }
@@ -362,7 +241,7 @@ impl<'a> GenericDataEncoder<'a> {
         Ok((codewords, symbol_size))
     }
 
-    /// Run the planner and the encoders, leaving the unpadded data codewords
+    /// Run the planner and write its plan, leaving the unpadded data codewords
     /// in `self.codewords`. Returns the symbol size chosen for them.
     fn encode_to_unpadded(&mut self) -> Result<SymbolSize, DataEncodingError> {
         if self.symbol_list.is_empty() {
@@ -384,39 +263,21 @@ impl<'a> GenericDataEncoder<'a> {
             self.enabled_modes,
         )
         .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
-        self.follow_plan(plan.switches())
-    }
+        writer::write_plan(&mut self.codewords, self.data, &plan)?;
 
-    /// Run the encoders with these mode switches.
-    ///
-    /// See [`planner::Plan::switches`] for the format.
-    fn follow_plan(
-        &mut self,
-        switches: Vec<(usize, EncodationType)>,
-    ) -> Result<SymbolSize, DataEncodingError> {
-        self.planned_switches = switches;
-
-        let mut no_write_run = 0;
-        while self.has_more_characters() {
-            if let Some(new_mode) = self.new_mode.take() {
-                self.push(new_mode);
-            }
-            let len = self.codewords.len();
-
-            self.encodation.clone().encode(self)?;
-
-            let words_written = self.codewords.len() - len;
-            if words_written <= 1 {
-                // no mode can do something useful in 1 word (at EOD, but that is fine)
-                no_write_run += 1;
-                assert!(no_write_run <= 5, "no progress in encoder, this is a bug");
-            } else {
-                no_write_run = 0;
-            }
-        }
-
-        self.symbol_for(0)
-            .ok_or(DataEncodingError::TooMuchOrIllegalData)
+        let size = self
+            .symbol_list
+            .first_symbol_big_enough_for(self.codewords.len())
+            .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
+        // The padding is in ASCII. If the last run has no explicit end, then it must fill the
+        // symbol. Only after EDIFACT one or two free codewords are also ASCII.
+        let max_free = match plan.runs.last() {
+            Some(run) if !run.explicit_end && run.mode == EncodationType::Edifact => 2,
+            Some(run) if !run.explicit_end => 0,
+            _ => usize::MAX,
+        };
+        debug_assert!(size.num_data_codewords() - self.codewords.len() <= max_free);
+        Ok(size)
     }
 
     /// Number of data codewords before padding.
@@ -433,34 +294,22 @@ impl<'a> GenericDataEncoder<'a> {
         (predicted, result.ok().map(|_| self.codewords.len()))
     }
 
-    fn symbol_for(&self, extra_codewords: usize) -> Option<SymbolSize> {
-        self.symbol_list
-            .first_symbol_big_enough_for(self.codewords.len() + extra_codewords)
-    }
-
     fn add_padding(&mut self, size: SymbolSize) {
         let mut size_left = size.num_data_codewords() - self.codewords.len();
         if size_left == 0 {
             return;
         }
-        if self.encodation != EncodationType::Ascii {
-            self.encodation = EncodationType::Ascii;
-            self.push(UNLATCH);
-            size_left -= 1;
-        }
-        if size_left > 0 {
-            self.push(ascii::PAD);
-            size_left -= 1;
-        }
+        self.codewords.push(ascii::PAD);
+        size_left -= 1;
         for _ in 0..size_left {
             // "randomize 253 state"
             let pos = self.codewords.len() + 1;
             let pseudo_random = (((149 * pos) % 253) + 1) as u16;
             let tmp = ascii::PAD as u16 + pseudo_random;
             if tmp <= 254 {
-                self.push(tmp as u8);
+                self.codewords.push(tmp as u8);
             } else {
-                self.push((tmp - 254) as u8);
+                self.codewords.push((tmp - 254) as u8);
             }
         }
     }

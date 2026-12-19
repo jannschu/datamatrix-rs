@@ -1,6 +1,6 @@
 use flagset::{FlagSet, flags};
 
-use super::{DataEncodingError, GenericDataEncoder, ascii, base256, c40, edifact, text, x12};
+use super::ascii;
 
 flags! {
     /// List of data encodation types
@@ -38,20 +38,6 @@ impl EncodationType {
     /// Get flag set with all encodation types activated.
     pub fn all() -> FlagSet<Self> {
         FlagSet::full()
-    }
-
-    pub(super) fn encode<'a, 'b: 'a>(
-        &self,
-        encoder: &'a mut GenericDataEncoder<'b>,
-    ) -> Result<(), DataEncodingError> {
-        match self {
-            Self::Ascii => ascii::encode(encoder),
-            Self::C40 => c40::encode(encoder),
-            Self::Text => text::encode(encoder),
-            Self::X12 => x12::encode(encoder),
-            Self::Edifact => edifact::encode(encoder),
-            Self::Base256 => base256::encode(encoder),
-        }
     }
 
     pub(super) fn is_ascii(&self) -> bool {

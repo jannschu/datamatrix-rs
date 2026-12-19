@@ -25,7 +25,7 @@ use crate::{
 pub(crate) mod exact;
 
 #[cfg(test)]
-use crate::encodation::{GenericDataEncoder, writer::write_plan};
+use crate::encodation::GenericDataEncoder;
 #[cfg(test)]
 use pretty_assertions::assert_eq;
 
@@ -379,7 +379,7 @@ impl<'a> Table<'a> {
                 State::Base256Short => 2,
                 State::C40 | State::Text | State::X12 | State::Edifact => 1,
             };
-            // The encoder has no way to leave a mode and go back to it at once
+            // To leave a mode and go back to it at once only costs codewords
             if !self.enabled_modes.contains(mode) || left_mode == Some(mode) {
                 continue;
             }
@@ -414,7 +414,7 @@ impl<'a> Table<'a> {
 
     fn step_ascii(&mut self, position: usize, entry: &Entry) {
         let rest = &self.data[position..];
-        // The encoder always writes two digits as a pair
+        // The writer always writes two digits as a pair
         let (read, codewords) = if ascii::two_digits_coming(rest) {
             (2, 1)
         } else {
@@ -439,7 +439,7 @@ impl<'a> Table<'a> {
         let data = self.data;
         let from = (position, state);
         if is_digit_pair(&data[position..]) {
-            // The encoder always uses ASCII for them
+            // ASCII never needs more codewords for them than another triple
             self.finish(position, state);
             return;
         }
@@ -555,8 +555,9 @@ impl<'a> Table<'a> {
     /// Let the mode encode all characters from `position` on, if it can do this with its
     /// end of data rules.
     ///
-    /// The rules are the same as in the encoders. [`step_c40`](Self::step_c40) has the
-    /// case where a C40 or Text triple is open.
+    /// The rules are in ISO/IEC 16022:2006: 5.2.5.2 (C40 and Text), 5.2.7.2 (X12), 5.2.8.2
+    /// (EDIFACT) and 5.2.9.2 (Base256). [`step_c40`](Self::step_c40) has the case where a C40
+    /// or Text triple is open.
     fn finish(&mut self, position: usize, state: State) {
         let Some(entry) = self.get(position, state) else {
             return;
@@ -1021,16 +1022,14 @@ fn test_long_base256_runs() {
             let message = alloc::format!("{before} times `a`, {high} high bytes");
             assert_eq!(cost(&input, 0, &symbols, all), expected, "{message}");
 
-            // the encoder and the writer must be able to follow the plan
-            let Some(plan) = optimize(&input, 0, &symbols, all) else {
+            // the encoder must be able to follow the plan
+            let mut encoder = GenericDataEncoder::with_size(&input, &symbols, all);
+            let symbol = encoder.encode_to_unpadded().ok();
+            let written = symbol.map(|_| encoder.codewords.len());
+            assert_eq!(written, expected, "{message}");
+            let Some(symbol) = symbol else {
                 continue;
             };
-            let mut encoder = GenericDataEncoder::with_size(&input, &symbols, all);
-            let symbol = encoder.follow_plan(plan.switches()).unwrap();
-            assert_eq!(Some(encoder.codewords.len()), expected, "{message}");
-            let mut codewords = vec![];
-            write_plan(&mut codewords, &input, &plan).unwrap();
-            assert!(codewords == encoder.codewords, "{message}");
             encoder.add_padding(symbol);
             let decoded = crate::data::decode_data(&encoder.codewords);
             assert_eq!(decoded, Ok(data), "{message}");

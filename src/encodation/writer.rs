@@ -268,6 +268,9 @@ fn test_edifact() {
     assert_eq!(write(b"AA", &[(Edifact, 2, true)]), [240, 4, 23, 192]);
     assert_eq!(write(b"AAA", &[(Edifact, 3, true)]), [240, 4, 16, 95]);
     assert_eq!(write(b"AAAA", &[(Edifact, 4, true)]), [240, 4, 16, 65, 124]);
+    // the values 0b100100, 0b110110, 0b011010 and 1
+    let group = [0b1001_0011, 0b0110_0110, 0b1000_0001];
+    assert_eq!(write(b"$6ZA", &[(Edifact, 4, false)])[1..], group);
     assert_eq!(
         write(b"AAAAaa", &[(Edifact, 4, false)]),
         [240, 4, 16, 65, 98, 98]

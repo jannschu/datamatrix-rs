@@ -1,6 +1,6 @@
 use arrayvec::ArrayVec;
 
-use super::{DataEncodingError, EncodingContext, InputChar};
+use super::InputChar;
 
 pub(crate) const LATCH_C40: u8 = 230;
 pub(crate) const LATCH_BASE256: u8 = 231;
@@ -58,36 +58,6 @@ pub(super) fn two_digits_coming(rest: &[InputChar]) -> bool {
     match rest {
         [a, b, ..] => a.is_ascii_digit() && b.is_ascii_digit(),
         _ => false,
-    }
-}
-
-pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
-    loop {
-        // If two digits are next, encode without asking for mode switch
-        if ctx.maybe_switch_mode()? {
-            return Ok(());
-        }
-        let two_digits = two_digits_coming(ctx.rest());
-        if two_digits {
-            let a = ctx.eat().unwrap().byte()?;
-            let b = ctx.eat().unwrap().byte()?;
-            ctx.push(digits_codeword(a, b));
-            continue;
-        }
-        match ctx.eat() {
-            None => return Ok(()),
-            Some(InputChar::Fnc1) => ctx.push(FNC1),
-            Some(InputChar::Eci(n)) => {
-                for cw in eci_codewords(n) {
-                    ctx.push(cw);
-                }
-            }
-            Some(InputChar::Byte(ch @ 0..=127)) => ctx.push(ch + 1),
-            Some(InputChar::Byte(ch @ 128..=255)) => {
-                ctx.push(UPPER_SHIFT);
-                ctx.push(ch - 128 + 1);
-            }
-        }
     }
 }
 

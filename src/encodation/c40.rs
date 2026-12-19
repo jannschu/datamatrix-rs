@@ -6,7 +6,7 @@ use alloc::{vec, vec::Vec};
 #[cfg(test)]
 use pretty_assertions::assert_eq;
 
-use super::{DataEncodingError, EncodingContext, InputChar, ascii};
+use super::InputChar;
 
 pub(super) const SHIFT1: u8 = 0;
 pub(super) const SHIFT2: u8 = 1;
@@ -68,133 +68,6 @@ fn val_size_byte(ch: u8) -> u8 {
     }
 }
 
-/// Encode three C40 values into two codewords.
-pub(super) fn write_three_values<T: EncodingContext>(ctx: &mut T, c1: u8, c2: u8, c3: u8) {
-    let enc = 1600 * c1 as u16 + 40 * c2 as u16 + c3 as u16 + 1;
-    ctx.push((enc >> 8) as u8);
-    ctx.push((enc & 0xFF) as u8);
-}
-
-pub(super) fn handle_end<T>(
-    ctx: &mut T,
-    last_ch: InputChar,
-    mut buf: ArrayVec<u8, 6>,
-) -> Result<(), DataEncodingError>
-where
-    T: EncodingContext,
-{
-    assert!(buf.len() <= 2);
-
-    // this method is called after a requested mode switch if and only if
-    // there are characters left
-    let mode_switch = ctx.has_more_characters();
-    if !ctx.has_more_characters() {
-        let size_left = ctx
-            .symbol_size_left(buf.len())
-            .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
-        match (size_left + buf.len(), buf.len()) {
-            // case a) handled by standard loop
-            // case b)
-            (2, 2) => {
-                write_three_values(ctx, buf[0], buf[1], SHIFT1);
-                return Ok(());
-            }
-            // case c), explicit UNLATCH, rest ASCII
-            (2, 1) if ascii::encoding_size(&[last_ch]) == 1 => {
-                ctx.push(super::UNLATCH);
-                ctx.set_ascii_until_end();
-                ctx.backup(1);
-                return Ok(());
-            }
-            // case d), implicit unlatch, then ascii
-            (1, 1) if ascii::encoding_size(&[last_ch]) == 1 => {
-                ctx.set_ascii_until_end();
-                ctx.backup(1);
-                return Ok(());
-            }
-            _ => (),
-        }
-    }
-    if !buf.is_empty() {
-        buf.push(SHIFT2);
-        if buf.len() == 2 {
-            buf.push(UPPER_SHIFT);
-        }
-        write_three_values(ctx, buf[0], buf[1], buf[2]);
-        // if we were at a "end of data" situation but there was too
-        // much space for one of the cases a) - d) above, we need to explicitly
-        // set the new mode, otherwise infinite loop
-        if !mode_switch {
-            ctx.set_ascii_until_end();
-        }
-    }
-    let chars_left = ctx.characters_left();
-    if chars_left > 0 {
-        // exactly two remaining digits?
-        if chars_left == 2 && ascii::two_digits_coming(ctx.rest()) {
-            // we can encode them with one ASCII byte, maybe with UNLATCH before
-            let space_left = ctx
-                .symbol_size_left(1)
-                .ok_or(DataEncodingError::TooMuchOrIllegalData)?;
-            ctx.set_ascii_until_end();
-            if space_left >= 1 {
-                ctx.push(super::UNLATCH);
-            }
-            return Ok(());
-        }
-        ctx.push(super::UNLATCH);
-    } else if ctx
-        .symbol_size_left(0)
-        .ok_or(DataEncodingError::TooMuchOrIllegalData)?
-        > 0
-    {
-        ctx.push(super::UNLATCH);
-        if !mode_switch {
-            ctx.set_ascii_until_end();
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn encode_generic<T, F>(ctx: &mut T, low_ascii_write: F) -> Result<(), DataEncodingError>
-where
-    T: EncodingContext,
-    F: Fn(&mut ArrayVec<u8, 6>, u8),
-{
-    let mut buf = ArrayVec::new();
-    let mut last_ch = InputChar::Byte(0);
-    while let Some(ch) = ctx.eat() {
-        // ECI is not encodable in C40/Text; the planner schedules an unlatch to
-        // ASCII before it, so this should be unreachable. Fail instead of
-        // panicking if a planner bug ever lets one through.
-        if ch.is_eci() {
-            return Err(DataEncodingError::TooMuchOrIllegalData);
-        }
-        // buf empty and only two digits remain?
-        if buf.is_empty()
-            && ch.is_ascii_digit()
-            && matches!(ctx.rest(), [ch1] if ch1.is_ascii_digit())
-        {
-            ctx.backup(1);
-            // then we can finish with:
-            // - 1 codeword if 1 space is left in symbol, or with
-            // - UNLATCH + 1 codeword if 2 spaces are left in the codeword
-            break;
-        }
-        // encode the character into buf
-        to_vals(&mut buf, ch, &low_ascii_write);
-        last_ch = ch;
-        while buf.len() >= 3 {
-            write_three_values(ctx, buf[0], buf[1], buf[2]);
-            buf.drain(0..3).for_each(core::mem::drop);
-        }
-        if ctx.maybe_switch_mode()? {
-            break;
-        }
-    }
-    handle_end(ctx, last_ch, buf)
-}
-
 pub(super) fn to_vals<F>(buf: &mut ArrayVec<u8, 6>, ch: InputChar, low_ascii_write: F) -> usize
 where
     F: Fn(&mut ArrayVec<u8, 6>, u8),
@@ -211,14 +84,10 @@ where
             buf.push(UPPER_SHIFT);
             low_ascii_write(buf, ch - 128);
         }
-        // Unreachable: `encode_generic` rejects ECI before buffering it.
+        // Unreachable: the writer rejects ECI before it asks for the values.
         InputChar::Eci(_) => {}
     };
     buf.len() - len_before
-}
-
-pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
-    encode_generic(ctx, low_ascii_to_c40_symbols)
 }
 
 #[cfg(test)]

@@ -1,14 +1,12 @@
-//! Property tests that pin the invariants between the planner and the encoder.
+//! Property tests for the planner, the encoder and the decoder together.
 //!
-//! The planner (`planner::optimize`) and the real encoders are two parallel
-//! implementations of the same per-mode logic: the planner predicts a cost in
-//! codewords, the encoder emits the bytes. These tests guard the seams between
-//! them:
+//! The planner (`planner::optimize`) decides everything, and the encoder only writes the
+//! plan (`writer::write_plan`). The end of data rules are only in the planner, so the tests
+//! must find errors in them with the decoder or with a search that does not use them:
 //!
-//! 1. `planner_cost_matches_encoder_length` — the planner's predicted cost
-//!    equals the number of codewords the encoder actually emits (before
-//!    padding). This is the core consistency invariant; a mismatch means the
-//!    duplicated end-of-data logic has drifted out of lockstep.
+//! 1. `planner_cost_matches_encoder_length` and `encoder_follows_plan` — the encoder can
+//!    write every plan, with the number of codewords (before padding) that the planner
+//!    expects. The second test also decodes the result.
 //! 2. `more_modes_never_increase_size` — enabling more encodation modes can
 //!    only keep the symbol the same size or shrink it. A cheap optimality
 //!    guard that needs no internals.
@@ -20,20 +18,16 @@
 //! 5. `boundary_search_is_exact` and `boundary_search_is_exact_for_long_runs` — the
 //!    planner needs as many codewords as a search that keeps all plans.
 //! 6. `boundary_search_finds_best_encoding` — the planner needs as many codewords as
-//!    the best of all possible plans, which the encoder tries one after the other.
-//! 7. `writer_follows_plan` — the writer can write every plan, with the number of codewords
-//!    that the planner expects.
-//! 8. `writer_matches_encoders` — the writer gives the same codewords as the encoders that
-//!    follow the mode switches.
+//!    the best of all possible plans, which the test writes and decodes one after the other.
 
 use alloc::vec::Vec;
 
 use flagset::FlagSet;
 use proptest::prelude::*;
 
-use super::planner::{boundary::exact::exact_cost, optimize, optimize_cost};
+use super::planner::{Plan, Run, boundary::exact::exact_cost, optimize, optimize_cost};
 use super::writer::write_plan;
-use super::{EncodationType, GenericDataEncoder, InputChar};
+use super::{EncodationType, GenericDataEncoder, InputChar, ascii, c40, text};
 use crate::data::{
     Segment, decode_data, encode_data, encode_data_unpadded_len, encode_input_internal,
     encode_input_unpadded_len,
@@ -354,64 +348,12 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4096))]
-
-    /// The writer can write every plan and needs the number of codewords that the planner
-    /// expects. The result must be the input again.
-    #[test]
-    fn writer_follows_plan(
-        input in prop_oneof![mixed_input_strategy(), tiny_input_strategy()],
-        mask in 1u8..64,
-        symbols in prop_oneof![symbols_strategy(), small_symbols_strategy()],
-        use_macros in any::<bool>(),
-    ) {
-        let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
-        let mut encoder = GenericDataEncoder::with_size(&input, &symbols, modes);
-        if use_macros {
-            encoder.use_macro_if_possible();
-        }
-        let (data, written) = (encoder.data, encoder.codewords.len());
-        if let Some(plan) = optimize(data, written, &symbols, modes) {
-            let len = plan.runs.iter().map(|run| run.len).sum::<usize>() + plan.ascii_rest;
-            prop_assert_eq!(len, data.len());
-
-            write_plan(&mut encoder.codewords, data, &plan).unwrap();
-            let cost = optimize_cost(data, written, &symbols, modes);
-            prop_assert_eq!(Some(encoder.codewords.len() - written), cost);
-
-            // The decoder needs the padding to find the end of the last run
-            encoder.add_padding(encoder.symbol_for(0).unwrap());
-            check_decoding(&input, &encoder.codewords)?;
-        }
-    }
-}
-
-/// The same as [`encode_input_internal`], but with the writer.
-fn encode_with_writer(
-    input: &[InputChar],
-    symbols: &SymbolList,
-    modes: FlagSet<EncodationType>,
-    use_macros: bool,
-) -> Option<(Vec<u8>, SymbolSize)> {
-    let mut encoder = GenericDataEncoder::with_size(input, symbols, modes);
-    if use_macros {
-        encoder.use_macro_if_possible();
-    }
-    let data = encoder.data;
-    let plan = optimize(data, encoder.codewords.len(), symbols, modes)?;
-    write_plan(&mut encoder.codewords, data, &plan).unwrap();
-    let size = encoder.symbol_for(0).unwrap();
-    encoder.add_padding(size);
-    Some((encoder.codewords, size))
-}
-
-proptest! {
     #![proptest_config(ProptestConfig::with_cases(16384))]
 
-    /// The writer gives the same symbol size and the same codewords as the other encoders,
-    /// also with the padding.
+    /// The encoder can write every plan and needs the number of codewords that the planner
+    /// expects. The result must be the input again.
     #[test]
-    fn writer_matches_encoders(
+    fn encoder_follows_plan(
         input in prop_oneof![
             10 => mixed_input_strategy(),
             10 => tiny_input_strategy(),
@@ -423,9 +365,22 @@ proptest! {
         use_macros in any::<bool>(),
     ) {
         let modes: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
-        let expected = encode_input_internal(&input, &symbols, modes, use_macros).ok();
-        let result = encode_with_writer(&input, &symbols, modes, use_macros);
-        prop_assert_eq!(result, expected);
+        let mut encoder = GenericDataEncoder::with_size(&input, &symbols, modes);
+        if use_macros {
+            encoder.use_macro_if_possible();
+        }
+        if let Some(plan) = optimize(encoder.data, encoder.codewords.len(), &symbols, modes) {
+            let len = plan.runs.iter().map(|run| run.len).sum::<usize>() + plan.ascii_rest;
+            prop_assert_eq!(len, encoder.data.len());
+        }
+        let (predicted, written) = encoder.unpadded_len();
+        prop_assert_eq!(predicted, written);
+
+        let result = encode_input_internal(&input, &symbols, modes, use_macros);
+        prop_assert_eq!(result.is_ok(), written.is_some());
+        if let Ok((codewords, _)) = result {
+            check_decoding(&input, &codewords)?;
+        }
     }
 }
 
@@ -487,46 +442,111 @@ proptest! {
     }
 }
 
-/// Let the encoder follow the plan that uses `modes[i]` for the character `i`.
+/// Write the plan and decode the result.
 ///
-/// If ASCII is not enabled, then only EDIFACT can switch to it. So a plan that goes from
-/// another mode to ASCII gets an EDIFACT part without characters in between.
-///
-/// Return the number of codewords before the padding, or `None` if the plan is not possible.
-/// The encoder can also write wrong data for such a plan, so this decodes the result.
-fn encode_with_modes(
+/// Return the number of codewords before the padding, or `None` if this is not possible. The
+/// plan can be wrong, so the decoder must find the end of each run.
+fn try_plan(
     input: &[InputChar],
     symbols: &SymbolList,
     enabled: FlagSet<EncodationType>,
-    modes: &[EncodationType],
+    plan: &Plan,
 ) -> Option<usize> {
-    let mut plan = Vec::new();
-    let mut previous = None;
-    for (i, &mode) in modes.iter().enumerate() {
-        if previous != Some(mode) {
-            let left = modes.len() - i;
-            if !enabled.contains(mode) && previous != Some(EncodationType::Edifact) {
-                plan.push((left, EncodationType::Edifact));
-            }
-            plan.push((left, mode));
-        }
-        previous = Some(mode);
-    }
-    plan.push((0, modes.last().copied().unwrap_or(EncodationType::Ascii)));
-
-    // The encoder panics if it cannot switch at a position, for example between two digits
-    let result = std::panic::catch_unwind(|| {
-        let mut encoder = GenericDataEncoder::with_size(input, symbols, enabled);
-        let size = encoder.follow_plan(plan).ok()?;
-        let len = encoder.codewords.len();
-        encoder.add_padding(size);
-        Some((len, encoder.codewords))
+    let mut encoder = GenericDataEncoder::with_size(input, symbols, enabled);
+    write_plan(&mut encoder.codewords, encoder.data, plan).ok()?;
+    let len = encoder.codewords.len();
+    let size = symbols.first_symbol_big_enough_for(len)?;
+    // The decoder is less strict than the standard here. Padding needs an UNLATCH before it,
+    // except after EDIFACT. Rule c) in 5.2.5.2 is only for the last two codewords.
+    let must_be_full = plan.runs.last().is_some_and(|run| match run.mode {
+        EncodationType::Edifact => false,
+        EncodationType::C40 | EncodationType::Text if plan.ascii_rest == 1 => true,
+        _ => !run.explicit_end,
     });
-    let (len, codewords) = result.ok()??;
+    if must_be_full && len < size.num_data_codewords() {
+        return None;
+    }
+    encoder.add_padding(size);
     let data = without_leading_fnc1(input);
     let expected = (expected_decoding(data), expected_eci_spans(data));
-    let decoded = crate::decodation::decode_data_with_eci(&codewords);
+    let decoded = crate::decodation::decode_data_with_eci(&encoder.codewords);
     (decoded == Ok(expected)).then_some(len)
+}
+
+/// Does ISO/IEC 16022 allow that `run` ends with the characters `rest` in ASCII?
+///
+/// This does not look at the space in the symbol. ASCII runs are not a part of this.
+fn can_end_in_ascii(run: EncodationType, chars: &[InputChar], rest: &[InputChar]) -> bool {
+    let val_size = match run {
+        EncodationType::C40 => c40::val_size,
+        EncodationType::Text => text::val_size,
+        EncodationType::X12 => return rest.len() <= 2,
+        EncodationType::Edifact => return rest.len() <= 4,
+        EncodationType::Ascii | EncodationType::Base256 => return false,
+    };
+    let values = |chars: &[InputChar]| chars.iter().map(|&ch| usize::from(val_size(ch))).sum();
+    let values: usize = values(chars) + if rest.len() == 1 { values(rest) } else { 0 };
+    ascii::encoding_size(rest) == 1
+        && match rest.len() {
+            // c) and d) in 5.2.5.2: the last value does not fill a triple. The decoder could
+            // also read a complete character after the last triple if it has two values.
+            1 => values % 3 == 1,
+            // two digits instead of the character
+            _ => values.is_multiple_of(3),
+        }
+}
+
+/// Call `check` with each plan for `data` that uses the `modes`.
+///
+/// Many of them are wrong. An empty run is only possible at the end.
+fn for_each_plan(data: &[InputChar], modes: &[EncodationType], mut check: impl FnMut(&Plan)) {
+    if data.is_empty() {
+        let (runs, ascii_rest) = (Vec::new(), 0);
+        return check(&Plan { runs, ascii_rest });
+    }
+    for ascii_rest in 0..=data.len().min(4) {
+        let (before, rest) = data.split_at(data.len() - ascii_rest);
+        for_each_mode_list(modes, before.len(), |list| {
+            let mut runs: Vec<Run> = Vec::new();
+            for &mode in list {
+                match runs.last_mut() {
+                    Some(run) if run.mode == mode => run.len += 1,
+                    _ => runs.push(Run {
+                        mode,
+                        len: 1,
+                        explicit_end: true,
+                    }),
+                }
+            }
+            let last = runs.last().map(|run| (run.mode, run.len));
+            let empty = modes.iter().map(|&mode| (mode, 0));
+            let empty = empty.filter(|&(mode, _)| last.is_none_or(|last| last.0 != mode));
+            for (mode, len) in last.into_iter().chain(empty) {
+                let is_allowed = if rest.is_empty() {
+                    len > 0
+                } else {
+                    can_end_in_ascii(mode, &before[before.len() - len..], rest)
+                };
+                if !is_allowed {
+                    continue;
+                }
+                let mut runs = runs.clone();
+                if len == 0 {
+                    runs.push(Run {
+                        mode,
+                        len,
+                        explicit_end: true,
+                    });
+                }
+                let mut plan = Plan { runs, ascii_rest };
+                check(&plan);
+                if !mode.is_ascii() {
+                    plan.runs.last_mut().unwrap().explicit_end = false;
+                    check(&plan);
+                }
+            }
+        });
+    }
 }
 
 /// Call `check` with each list of `len` elements from `modes`.
@@ -544,15 +564,6 @@ fn for_each_mode_list(
         }
         check(&list);
     }
-}
-
-/// Can a plan have this ASCII part if ASCII is not enabled?
-///
-/// Only EDIFACT can do this, and only for the last four characters.
-fn is_short_ascii_end(modes: &[EncodationType]) -> bool {
-    let is_not_ascii = |mode: &EncodationType| !mode.is_ascii();
-    let before = modes.iter().take_while(|mode| is_not_ascii(mode)).count();
-    modes.len() - before <= 4 && !modes[before..].iter().any(is_not_ascii)
 }
 
 /// Few characters in a small symbol, so that most inputs are close to the end of data rules.
@@ -586,8 +597,8 @@ fn small_symbols_strategy() -> impl Strategy<Value = SymbolList> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
-    /// Try all plans for very short inputs. This does not need any rule of a planner, so it
-    /// also checks the end of data rules.
+    /// Try all plans for very short inputs. The decoder tells which ones are possible, so
+    /// this also checks the end of data rules of the planner.
     #[test]
     fn boundary_search_finds_best_encoding(
         input in tiny_input_strategy(),
@@ -595,10 +606,7 @@ proptest! {
         symbols in small_symbols_strategy(),
     ) {
         let enabled: FlagSet<EncodationType> = FlagSet::new_truncated(mask);
-        let mut modes: Vec<EncodationType> = enabled.into_iter().collect();
-        if enabled.contains(EncodationType::Edifact) && !enabled.contains(EncodationType::Ascii) {
-            modes.push(EncodationType::Ascii);
-        }
+        let modes: Vec<EncodationType> = enabled.into_iter().collect();
         // The encoder writes some characters at the start without a plan
         let encoder = GenericDataEncoder::with_size(&input, &symbols, enabled);
         // With more characters there are too many plans
@@ -609,11 +617,9 @@ proptest! {
         let (data, written) = (encoder.data, encoder.codewords.len());
 
         let mut best = None;
-        for_each_mode_list(&modes, data.len(), |list| {
-            if enabled.contains(EncodationType::Ascii) || is_short_ascii_end(list) {
-                let len = encode_with_modes(input, &symbols, enabled, list);
-                best = best.into_iter().chain(len).min();
-            }
+        for_each_plan(data, &modes, |plan| {
+            let len = try_plan(input, &symbols, enabled, plan);
+            best = best.into_iter().chain(len).min();
         });
 
         let cost = optimize_cost(data, written, &symbols, enabled)

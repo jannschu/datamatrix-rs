@@ -1,4 +1,4 @@
-use super::{DataEncodingError, EncodingContext, InputChar, c40};
+use super::{InputChar, c40};
 use arrayvec::ArrayVec;
 
 pub(super) fn low_ascii_to_text_symbols(ctx: &mut ArrayVec<u8, 6>, ch: u8) {
@@ -28,8 +28,4 @@ fn val_size_byte(ch: u8) -> u8 {
         0..=31 | 33..=47 | 58..=96 | 123..=127 => 2,
         ch @ 128..=255 => 2 + val_size_byte(ch - 128),
     }
-}
-
-pub(super) fn encode<T: EncodingContext>(ctx: &mut T) -> Result<(), DataEncodingError> {
-    c40::encode_generic(ctx, low_ascii_to_text_symbols)
 }
