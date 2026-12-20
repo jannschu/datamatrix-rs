@@ -103,8 +103,21 @@ def is_dmre(size: str) -> bool:
     return height != width and size not in RECTANGLES
 
 
+def join_data(segments: list[Segment]) -> list[Segment]:
+    """Join data segments that follow each other. They give the same symbol as one segment."""
+    joined: list[Segment] = []
+    for letter, value in segments:
+        if letter == "D" and joined and joined[-1][0] == "D":
+            before = joined.pop()[1]
+            assert isinstance(before, bytes) and isinstance(value, bytes)
+            value = before + value
+        joined.append((letter, value))
+    return joined
+
+
 def expected_result(segments: list[Segment], size: str) -> bytes:
     """The symbology identifier and the data, in the format of `TextMode.HexECI`."""
+    segments = join_data(segments)
     has_eci = any(letter == "E" for letter, _ in segments)
     letters = "".join(letter for letter, _ in segments)
 
